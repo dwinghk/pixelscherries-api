@@ -6,7 +6,7 @@ endif
 POSTGRES_PORT ?= 5432
 TEST_DATABASE_URL ?= postgres://bookingsys:bookingsys@127.0.0.1:$(POSTGRES_PORT)/postgres?sslmode=disable
 
-.PHONY: db-up db-down migrate seed sqlc run build test
+.PHONY: db-up db-down migrate seed sqlc run build check test test-unit
 
 db-up:
 	docker compose up -d --wait db
@@ -31,3 +31,11 @@ sqlc:
 
 test: db-up
 	TEST_DATABASE_URL=$(TEST_DATABASE_URL) go test ./...
+
+test-unit:
+	env -u TEST_DATABASE_URL go test ./...
+
+check:
+	@files="$$(gofmt -l .)"; if [ -n "$$files" ]; then echo "$$files"; exit 1; fi
+	go vet ./...
+	go build ./...
