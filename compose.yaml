@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: bookingsys
+      POSTGRES_PASSWORD: bookingsys
+      POSTGRES_DB: bookingsys
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - bookingsys_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bookingsys -d bookingsys"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+volumes:
+  bookingsys_pgdata:

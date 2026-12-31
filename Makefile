@@ -1,0 +1,21 @@
+ifneq (,$(wildcard .env))
+include .env
+export
+endif
+
+POSTGRES_PORT ?= 5432
+TEST_DATABASE_URL ?= postgres://bookingsys:bookingsys@127.0.0.1:$(POSTGRES_PORT)/postgres?sslmode=disable
+
+.PHONY: db-up db-down migrate test
+
+db-up:
+	docker compose up -d --wait db
+
+db-down:
+	docker compose down
+
+migrate:
+	go run ./cmd/migrate
+
+test: db-up
+	TEST_DATABASE_URL=$(TEST_DATABASE_URL) go test ./...
