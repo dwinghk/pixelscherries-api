@@ -53,7 +53,7 @@ Base path `/api/v1`. Requests/responses are JSON with snake_case fields. Success
 
 User object: `id`, `name`, `email`, `role`, `status`, `business_id` (nullable), `business_name` (nullable), `staff_id` (nullable); never `password_hash`.
 
-Error codes: `validation_error` 400, `unauthorized` 401, `invalid_credentials` 401, `invalid_refresh_token` 401, `account_disabled` 403, `forbidden` 403, `not_found` 404, `rate_limited` 429 (+ `Retry-After`), `payload_too_large` 413, `internal_error` 500.
+Error codes: `validation_error` 400, `unauthorized` 401, `invalid_credentials` 401, `invalid_refresh_token` 401, `account_disabled` 403, `forbidden` 403, `not_found` 404, `method_not_allowed` 405, `rate_limited` 429 (+ `Retry-After`), `payload_too_large` 413, `internal_error` 500.
 
 Auth mechanics:
 

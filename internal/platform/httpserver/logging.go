@@ -44,7 +44,13 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 			started := time.Now()
 			recorder := &statusRecorder{ResponseWriter: w}
 
-			next.ServeHTTP(recorder, r)
+			// Inner middleware (RequireAuth) fills this sink after validating the
+			// token, so the log line can attribute the request to the user even
+			// though the outer request context is immutable.
+			sink := &authn.PrincipalSink{}
+			request := r.WithContext(authn.WithPrincipalSink(r.Context(), sink))
+
+			next.ServeHTTP(recorder, request)
 
 			status := recorder.status
 			if status == 0 {
@@ -56,9 +62,13 @@ func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
 				"status", status,
 				"bytes", recorder.bytes,
 				"duration", time.Since(started),
-				"request_id", RequestIDFromContext(r.Context()),
+				"request_id", RequestIDFromContext(request.Context()),
 			}
-			if principal, ok := authn.PrincipalFromContext(r.Context()); ok {
+			principal, ok := sink.Get()
+			if !ok {
+				principal, ok = authn.PrincipalFromContext(request.Context())
+			}
+			if ok {
 				attributes = append(attributes, "user_id", principal.UserID.String())
 			}
 			if logger != nil {

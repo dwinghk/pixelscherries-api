@@ -189,3 +189,29 @@ func TestIPRateLimiterMiddleware(t *testing.T) {
 		t.Fatalf("different IP status = %d, want 200", third.Code)
 	}
 }
+
+func TestIPRateLimiterBoundsEntries(t *testing.T) {
+	limiter := NewIPRateLimiter(60, 1)
+	limiter.maxEntries = 3
+
+	for _, ip := range []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"} {
+		if allowed, _ := limiter.Allow(ip); !allowed {
+			t.Fatalf("IP %s was denied within the cap", ip)
+		}
+	}
+	if allowed, _ := limiter.Allow("10.0.0.4"); !allowed {
+		t.Fatal("a new IP was denied when at the cap instead of evicting an old entry")
+	}
+
+	limiter.mu.Lock()
+	defer limiter.mu.Unlock()
+	if len(limiter.entries) != 3 {
+		t.Fatalf("entries = %d, want 3 (hard cap)", len(limiter.entries))
+	}
+	if _, ok := limiter.entries["10.0.0.1"]; ok {
+		t.Error("oldest entry 10.0.0.1 was not evicted")
+	}
+	if _, ok := limiter.entries["10.0.0.4"]; !ok {
+		t.Error("new entry 10.0.0.4 was not stored")
+	}
+}

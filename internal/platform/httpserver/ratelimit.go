@@ -24,10 +24,11 @@ type rateLimiterEntry struct {
 // IPRateLimiter keeps one token bucket per client IP. It is in-process and
 // assumes a single API instance, matching the v1 architecture.
 type IPRateLimiter struct {
-	mu      sync.Mutex
-	limit   rate.Limit
-	burst   int
-	entries map[string]*rateLimiterEntry
+	mu         sync.Mutex
+	limit      rate.Limit
+	burst      int
+	maxEntries int
+	entries    map[string]*rateLimiterEntry
 }
 
 func NewIPRateLimiter(perMinute float64, burst int) *IPRateLimiter {
@@ -38,9 +39,10 @@ func NewIPRateLimiter(perMinute float64, burst int) *IPRateLimiter {
 		burst = 1
 	}
 	return &IPRateLimiter{
-		limit:   rate.Limit(perMinute / 60),
-		burst:   burst,
-		entries: make(map[string]*rateLimiterEntry),
+		limit:      rate.Limit(perMinute / 60),
+		burst:      burst,
+		maxEntries: rateLimiterMaxEntries,
+		entries:    make(map[string]*rateLimiterEntry),
 	}
 }
 
@@ -51,11 +53,14 @@ func (l *IPRateLimiter) Allow(ip string) (bool, time.Duration) {
 	defer l.mu.Unlock()
 
 	now := time.Now()
-	if len(l.entries) >= rateLimiterMaxEntries {
-		l.pruneLocked(now)
-	}
 	entry, ok := l.entries[ip]
 	if !ok {
+		if len(l.entries) >= l.maxEntries {
+			l.pruneLocked(now)
+			if len(l.entries) >= l.maxEntries {
+				l.evictOldestLocked()
+			}
+		}
 		entry = &rateLimiterEntry{limiter: rate.NewLimiter(l.limit, l.burst)}
 		l.entries[ip] = entry
 	}
@@ -76,6 +81,24 @@ func (l *IPRateLimiter) pruneLocked(now time.Time) {
 		if now.Sub(entry.lastSeen) > rateLimiterIdleTTL {
 			delete(l.entries, ip)
 		}
+	}
+}
+
+// evictOldestLocked removes the least recently seen entry so the map stays
+// bounded even under an IP-diverse flood where nothing is idle yet.
+func (l *IPRateLimiter) evictOldestLocked() {
+	var oldestIP string
+	var oldestSeen time.Time
+	found := false
+	for ip, entry := range l.entries {
+		if !found || entry.lastSeen.Before(oldestSeen) {
+			oldestIP = ip
+			oldestSeen = entry.lastSeen
+			found = true
+		}
+	}
+	if found {
+		delete(l.entries, oldestIP)
 	}
 }
 

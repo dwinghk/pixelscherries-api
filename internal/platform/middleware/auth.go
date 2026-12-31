@@ -40,7 +40,11 @@ func RequireAuth(parser TokenParser) func(http.Handler) http.Handler {
 				Role:       claims.Role,
 				BusinessID: claims.BusinessID,
 			}
-			next.ServeHTTP(w, r.WithContext(authn.WithPrincipal(r.Context(), principal)))
+			ctx := authn.WithPrincipal(r.Context(), principal)
+			if sink, ok := authn.PrincipalSinkFromContext(ctx); ok {
+				sink.Set(principal)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }

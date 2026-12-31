@@ -121,6 +121,12 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 			r.Get("/me", identityHandler.Me)
 		})
 	})
+	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		httpserver.WriteError(w, r, http.StatusNotFound, "not_found", "Resource not found.")
+	})
+	router.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		httpserver.WriteError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed.")
+	})
 
 	return &App{
 		pool:    pool,

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -452,5 +453,242 @@ func TestCORSAndRequestID(t *testing.T) {
 	}
 	if _, err := uuid.Parse(replacement); err != nil {
 		t.Errorf("replacement request id %q is not a UUID: %v", replacement, err)
+	}
+}
+
+func findLogEntry(t *testing.T, buffer *bytes.Buffer, path string) map[string]any {
+	t.Helper()
+	var found map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buffer.String()), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode log line %q: %v", line, err)
+		}
+		if entry["path"] == path {
+			found = entry
+		}
+	}
+	if found == nil {
+		t.Fatalf("no log entry for path %q; log buffer: %s", path, buffer.String())
+	}
+	return found
+}
+
+func TestMeRequestLogIncludesUserID(t *testing.T) {
+	server, _, logBuffer := newTestServer(t, nil)
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	_, loginBodyBytes := doRequest(t, client, http.MethodPost, server.URL+"/api/v1/auth/login",
+		loginBody("admin@serenity.hk", "password"), jsonHeaders())
+	login := decodeAuth(t, loginBodyBytes)
+
+	meResp, meBody := doRequest(t, client, http.MethodGet, server.URL+"/api/v1/me", nil,
+		map[string]string{"Authorization": "Bearer " + login.AccessToken})
+	if meResp.StatusCode != http.StatusOK {
+		t.Fatalf("/me status = %d (body %s)", meResp.StatusCode, meBody)
+	}
+
+	entry := findLogEntry(t, logBuffer, "/api/v1/me")
+	if entry["user_id"] != login.User.ID {
+		t.Fatalf("/me log user_id = %v, want %s (entry: %v)", entry["user_id"], login.User.ID, entry)
+	}
+}
+
+func TestUnknownRouteAndMethodUseErrorEnvelope(t *testing.T) {
+	server, _, _ := newTestServer(t, nil)
+	client := &http.Client{Timeout: 5 * time.Second}
+	base := server.URL
+
+	resp, body := doRequest(t, client, http.MethodGet, base+"/api/v1/nope", nil, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown route status = %d, want 404 (body %s)", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("unknown route Content-Type = %q", ct)
+	}
+	envelope := decodeErrorEnvelope(t, body)
+	if envelope.Error.Code != "not_found" {
+		t.Errorf("unknown route code = %q, want not_found", envelope.Error.Code)
+	}
+	if envelope.Error.RequestID == "" || envelope.Error.RequestID != resp.Header.Get("X-Request-ID") {
+		t.Errorf("unknown route request id mismatch: header %q body %q", resp.Header.Get("X-Request-ID"), envelope.Error.RequestID)
+	}
+
+	resp, body = doRequest(t, client, http.MethodGet, base+"/api/v1/auth/login", nil, nil)
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("wrong method status = %d, want 405 (body %s)", resp.StatusCode, body)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("wrong method Content-Type = %q", ct)
+	}
+	envelope = decodeErrorEnvelope(t, body)
+	if envelope.Error.Code != "method_not_allowed" {
+		t.Errorf("wrong method code = %q, want method_not_allowed", envelope.Error.Code)
+	}
+	if envelope.Error.RequestID == "" || envelope.Error.RequestID != resp.Header.Get("X-Request-ID") {
+		t.Errorf("wrong method request id mismatch: header %q body %q", resp.Header.Get("X-Request-ID"), envelope.Error.RequestID)
+	}
+}
+
+func TestDisabledAndDeletedUserWithValidAccessToken(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+	ctx := context.Background()
+
+	staffJar, _ := cookiejar.New(nil)
+	staffClient := &http.Client{Jar: staffJar, Timeout: 5 * time.Second}
+	staffResp, staffBody := doRequest(t, staffClient, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("staff@serenity.hk", "password"), jsonHeaders())
+	if staffResp.StatusCode != http.StatusOK {
+		t.Fatalf("staff login status = %d (body %s)", staffResp.StatusCode, staffBody)
+	}
+	staffLogin := decodeAuth(t, staffBody)
+
+	adminJar, _ := cookiejar.New(nil)
+	adminClient := &http.Client{Jar: adminJar, Timeout: 5 * time.Second}
+	adminResp, adminBody := doRequest(t, adminClient, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("admin@serenity.hk", "password"), jsonHeaders())
+	if adminResp.StatusCode != http.StatusOK {
+		t.Fatalf("admin login status = %d (body %s)", adminResp.StatusCode, adminBody)
+	}
+	adminLogin := decodeAuth(t, adminBody)
+
+	if _, err := db.Pool.Exec(ctx, `UPDATE users SET status = 'disabled' WHERE email = 'staff@serenity.hk'`); err != nil {
+		t.Fatalf("disable staff user: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM users WHERE email = 'admin@serenity.hk'`); err != nil {
+		t.Fatalf("delete admin user: %v", err)
+	}
+
+	// A valid access token for a disabled user must not keep serving /me.
+	resp, body := doRequest(t, staffClient, http.MethodGet, base+"/api/v1/me", nil,
+		map[string]string{"Authorization": "Bearer " + staffLogin.AccessToken})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("disabled user /me status = %d, want 401 (body %s)", resp.StatusCode, body)
+	}
+	if envelope := decodeErrorEnvelope(t, body); envelope.Error.Code != "unauthorized" {
+		t.Errorf("disabled user /me code = %q, want unauthorized", envelope.Error.Code)
+	}
+
+	// Refresh must reject the disabled user and revoke the session.
+	resp, body = doRequest(t, staffClient, http.MethodPost, base+"/api/v1/auth/refresh", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("disabled user refresh status = %d, want 401 (body %s)", resp.StatusCode, body)
+	}
+	if envelope := decodeErrorEnvelope(t, body); envelope.Error.Code != "invalid_refresh_token" {
+		t.Errorf("disabled user refresh code = %q, want invalid_refresh_token", envelope.Error.Code)
+	}
+	var active, total int
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT count(*) FILTER (WHERE s.revoked_at IS NULL), count(*)
+		 FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE u.email = 'staff@serenity.hk'`,
+	).Scan(&active, &total); err != nil {
+		t.Fatalf("count staff sessions: %v", err)
+	}
+	if active != 0 || total != 1 {
+		t.Errorf("disabled staff sessions active/total = %d/%d, want 0/1 (revoked, not deleted)", active, total)
+	}
+
+	// A deleted user must be rejected by /me and refresh with the old token/cookie.
+	resp, body = doRequest(t, adminClient, http.MethodGet, base+"/api/v1/me", nil,
+		map[string]string{"Authorization": "Bearer " + adminLogin.AccessToken})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("deleted user /me status = %d, want 401 (body %s)", resp.StatusCode, body)
+	}
+	if envelope := decodeErrorEnvelope(t, body); envelope.Error.Code != "unauthorized" {
+		t.Errorf("deleted user /me code = %q, want unauthorized", envelope.Error.Code)
+	}
+	resp, body = doRequest(t, adminClient, http.MethodPost, base+"/api/v1/auth/refresh", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("deleted user refresh status = %d, want 401 (body %s)", resp.StatusCode, body)
+	}
+	if envelope := decodeErrorEnvelope(t, body); envelope.Error.Code != "invalid_refresh_token" {
+		t.Errorf("deleted user refresh code = %q, want invalid_refresh_token", envelope.Error.Code)
+	}
+	var adminSessions int
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT count(*) FROM user_sessions s WHERE s.user_id NOT IN (SELECT id FROM users)`,
+	).Scan(&adminSessions); err != nil {
+		t.Fatalf("count orphan sessions: %v", err)
+	}
+	if adminSessions != 0 {
+		t.Errorf("orphan sessions after user delete = %d, want 0", adminSessions)
+	}
+}
+
+func TestConcurrentRefreshHTTPOnlyOneSucceeds(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+
+	noJar := &http.Client{Timeout: 5 * time.Second}
+	loginResp, loginBodyBytes := doRequest(t, noJar, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("admin@serenity.hk", "password"), jsonHeaders())
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d (body %s)", loginResp.StatusCode, loginBodyBytes)
+	}
+	cookie := findCookie(loginResp.Cookies(), identity.RefreshCookieName)
+	if cookie == nil || cookie.Value == "" {
+		t.Fatal("login did not set a refresh cookie")
+	}
+
+	type result struct {
+		status int
+		err    error
+	}
+	results := make(chan result, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			request, err := http.NewRequest(http.MethodPost, base+"/api/v1/auth/refresh", nil)
+			if err != nil {
+				results <- result{err: err}
+				return
+			}
+			request.Header.Set("Cookie", identity.RefreshCookieName+"="+cookie.Value)
+			response, err := noJar.Do(request)
+			if err != nil {
+				results <- result{err: err}
+				return
+			}
+			defer response.Body.Close()
+			_, _ = io.Copy(io.Discard, response.Body)
+			results <- result{status: response.StatusCode}
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	var successes, invalid int
+	for item := range results {
+		if item.err != nil {
+			t.Fatalf("concurrent refresh request error: %v", item.err)
+		}
+		switch item.status {
+		case http.StatusOK:
+			successes++
+		case http.StatusUnauthorized:
+			invalid++
+		default:
+			t.Fatalf("unexpected refresh status %d", item.status)
+		}
+	}
+	if successes != 1 || invalid != 1 {
+		t.Fatalf("concurrent HTTP refresh successes/401s = %d/%d, want 1/1", successes, invalid)
+	}
+
+	var active, total int
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT count(*) FILTER (WHERE s.revoked_at IS NULL), count(*)
+		 FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE u.email = 'admin@serenity.hk'`,
+	).Scan(&active, &total); err != nil {
+		t.Fatalf("count admin sessions: %v", err)
+	}
+	if active != 1 || total != 2 {
+		t.Errorf("admin sessions active/total = %d/%d, want 1/2", active, total)
 	}
 }
