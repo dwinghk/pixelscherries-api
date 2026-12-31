@@ -6,7 +6,7 @@ endif
 POSTGRES_PORT ?= 5432
 TEST_DATABASE_URL ?= postgres://bookingsys:bookingsys@127.0.0.1:$(POSTGRES_PORT)/postgres?sslmode=disable
 
-.PHONY: db-up db-down migrate seed sqlc test
+.PHONY: db-up db-down migrate seed sqlc run build test
 
 db-up:
 	docker compose up -d --wait db
@@ -19,6 +19,12 @@ migrate:
 
 seed:
 	go run ./cmd/seed
+
+run:
+	go run ./cmd/api
+
+build:
+	go build ./...
 
 sqlc:
 	docker run --rm -v "$(CURDIR)":/src -w /src/db sqlc/sqlc:1.29.0 generate
