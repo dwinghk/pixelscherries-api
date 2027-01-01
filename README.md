@@ -70,6 +70,51 @@ curl -i -c /tmp/bookingsys-cookies.txt -H 'Content-Type: application/json' \
   http://localhost:8080/api/v1/auth/login
 ```
 
+## Docker / Dokploy deployment
+
+The repository root contains a multi-stage `Dockerfile` that builds `/app/api`, `/app/migrate` and `/app/bootstrap`. `docker-entrypoint.sh` waits for Postgres (30 attempts, 2s apart), applies pending goose migrations, optionally bootstraps the first super admin, then starts the API.
+
+Dokploy application settings:
+
+- **Build Type:** `Dockerfile` (not Nixpacks; the repo has several command packages)
+- **Build Path:** `/`
+- **Branch:** `main`
+- **Trigger Type:** On Push (enable Autodeploy if you want automatic deploys)
+- **Domain:** attach an HTTPS domain; container port **8080**; health check `/readyz` (or `/healthz`)
+- **Environment** (production values):
+
+```env
+APP_ENV=production
+HTTP_ADDR=:8080
+DATABASE_URL=postgresql://bookingsys:YOUR_DB_PASSWORD@YOUR_POSTGRES_SERVICE:5432/pixelscherries?sslmode=disable
+JWT_SIGNING_KEY=REPLACE_WITH_OUTPUT_OF_openssl_rand_-base64_48
+JWTAccessTTL=15m
+REFRESH_TOKEN_TTL=720h
+COOKIE_SECURE=true
+COOKIE_DOMAIN=
+CORS_ALLOWED_ORIGINS=https://YOUR_FRONTEND_DOMAIN
+LOGIN_RATE_LIMIT_PER_MINUTE=10
+LOGIN_RATE_BURST=5
+SHUTDOWN_TIMEOUT=10s
+
+# First deploy only (optional); remove after the first super admin exists.
+BOOTSTRAP_ADMIN_EMAIL=you@example.com
+BOOTSTRAP_ADMIN_PASSWORD=choose-a-password-at-least-12-characters
+BOOTSTRAP_ADMIN_NAME=Super Admin
+```
+
+Production notes:
+
+- Use Dokploy's **internal** Postgres URL, not `localhost`. The database name is whatever you created in Postgres (for example `pixelscherries`); the app does not depend on a particular name.
+- Do **not** set `TEST_DATABASE_URL` or `POSTGRES_PORT` in production; they are only for local tests/Compose.
+- `APP_ENV=production` requires `COOKIE_SECURE=true` and an HTTPS domain; the app refuses to start otherwise. `CORS_ALLOWED_ORIGINS` must be the exact deployed frontend origin(s), comma-separated, without a trailing slash. Leave `COOKIE_DOMAIN` empty unless you deliberately need a shared parent-domain cookie.
+- `JWT_SIGNING_KEY` must be at least 32 bytes and stable; rotate it by redeploying (all existing tokens become invalid).
+- The entrypoint runs `migrate up` on every container start; migrations are idempotent. If the API container restarts, it will not lose data.
+- **First super admin:** when no `super_admin` exists and `BOOTSTRAP_ADMIN_EMAIL` + `BOOTSTRAP_ADMIN_PASSWORD` are set, the entrypoint runs `/app/bootstrap` once. Re-running is a no-op and never rewrites the password. After the first successful deploy, remove `BOOTSTRAP_ADMIN_PASSWORD` (and optionally the other `BOOTSTRAP_ADMIN_*` variables) from Dokploy and redeploy. You can also run `/app/bootstrap` manually from the Dokploy terminal with those variables set; the password must be 12–1024 bytes. The development seed (`cmd/seed`, password `password`) is not included in the image and refuses non-development environments.
+- The API domain and the frontend should normally be same-site (for example `api.example.com` and `app.example.com`) so the `SameSite=Lax` refresh cookie is sent on credentialed requests. If the frontend is on a different registrable domain, the refresh-cookie policy needs revisiting.
+
+For a local image build/smoke: `docker build -t bookingsys-api .` then run it on a network where it can reach Postgres (or point `DATABASE_URL` at `host.docker.internal:<POSTGRES_PORT>`).
+
 ## Configuration
 
 Environment variables only; `internal/config` validates and fails fast (aggregating errors).
@@ -115,6 +160,7 @@ Integration tests use real PostgreSQL: `internal/testutil.NewPostgres` creates a
 ```
 cmd/api          # HTTP server with graceful shutdown
 cmd/migrate      # goose migrations runner
+cmd/bootstrap    # creates the first super admin in production (env-driven)
 cmd/seed         # development-only, idempotent seed
 internal/app     # composition root (pool, authn, identity, router)
 internal/config  # env loading + validation
@@ -132,4 +178,4 @@ compose.yaml     # local Postgres 17 only
 
 ## Not in this slice / next steps
 
-No product CRUD endpoints (businesses, staff, services, clients), scheduling/availability, booking links/confirm page, conversations/inbox, WhatsApp Cloud API/webhook, templates, media, notifications, admin dashboard, audit logs, OpenAPI file, River queue/`cmd/worker`, or production deployment artifacts (Dockerfile/Caddy/backups) yet. Production bootstrap of the first super admin is also deferred; the seed command is development-only. Auth hardening still to come: DB-backed per-account lockout, refresh-token family reuse revocation, expired-session cleanup, and distributed rate limiting. See §10 of the architecture doc for the build order.
+No product CRUD endpoints (businesses, staff, services, clients), scheduling/availability, booking links/confirm page, conversations/inbox, WhatsApp Cloud API/webhook, templates, media, notifications, admin dashboard, audit logs, OpenAPI file, River queue/`cmd/worker`, or production Caddy/backup automation yet. Docker deployment and the first-super-admin bootstrap are covered by the `Dockerfile` and `cmd/bootstrap`. Auth hardening still to come: DB-backed per-account lockout, refresh-token family reuse revocation, expired-session cleanup, and distributed rate limiting. See §10 of the architecture doc for the build order.

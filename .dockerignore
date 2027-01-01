@@ -1,0 +1,11 @@
+.git
+.gitignore
+.env
+.env.*
+bin
+.cache
+.superpowers
+compose.yaml
+Makefile
+README.md
+coverage.out
