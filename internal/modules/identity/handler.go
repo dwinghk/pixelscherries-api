@@ -194,11 +194,11 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 	if cookie, err := r.Cookie(RefreshCookieName); err == nil && cookie.Value != "" {
 		if err := h.svc.Logout(r.Context(), cookie.Value); err != nil {
-			h.logger.Error(
-				"logout failed",
-				"error", err,
-				"request_id", httpserver.RequestIDFromContext(r.Context()),
-			)
+			// Do not clear the cookie or report success when revocation failed:
+			// the refresh token could still be valid server-side, and the user
+			// must be able to retry instead of believing they signed out.
+			h.writeInternalError(w, r, "logout", err)
+			return
 		}
 	}
 	h.clearRefreshCookie(w)

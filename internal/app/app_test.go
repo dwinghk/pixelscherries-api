@@ -323,6 +323,50 @@ func TestCrossSiteSimpleLoginIsRejected(t *testing.T) {
 	}
 }
 
+func TestLogoutFailureKeepsCookieAndReturnsServerError(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	base := server.URL
+
+	loginResp, loginBody := doRequest(t, client, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("admin@serenity.hk", "password"), jsonHeaders())
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, want 200 (body %s)", loginResp.StatusCode, loginBody)
+	}
+
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `ALTER TABLE user_sessions RENAME TO user_sessions_unavailable`); err != nil {
+		t.Fatalf("make session revocation fail: %v", err)
+	}
+
+	logoutResp, logoutBody := doRequest(t, client, http.MethodPost, base+"/api/v1/auth/logout", nil, nil)
+	if logoutResp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("logout status = %d, want 500 (body %s)", logoutResp.StatusCode, logoutBody)
+	}
+	if envelope := decodeErrorEnvelope(t, logoutBody); envelope.Error.Code != "internal_error" {
+		t.Errorf("logout error code = %q, want internal_error", envelope.Error.Code)
+	}
+	if got := logoutResp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("logout Cache-Control = %q, want no-store", got)
+	}
+	if got := logoutResp.Header.Values("Set-Cookie"); len(got) != 0 {
+		t.Fatalf("failed logout changed cookies: %v", got)
+	}
+
+	if _, err := db.Pool.Exec(ctx, `ALTER TABLE user_sessions_unavailable RENAME TO user_sessions`); err != nil {
+		t.Fatalf("restore session table: %v", err)
+	}
+	refreshResp, refreshBody := doRequest(t, client, http.MethodPost, base+"/api/v1/auth/refresh", nil, nil)
+	if refreshResp.StatusCode != http.StatusOK {
+		t.Fatalf("refresh after failed logout = %d, want 200: cookie was cleared or session revoked (body %s)",
+			refreshResp.StatusCode, refreshBody)
+	}
+}
+
 func TestLoginRolesAndSecrets(t *testing.T) {
 	server, _, logBuffer := newTestServer(t, nil)
 	client := &http.Client{Timeout: 5 * time.Second}
