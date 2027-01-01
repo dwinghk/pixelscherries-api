@@ -178,6 +178,8 @@ GRANT USAGE, CREATE ON SCHEMA public TO pixels;
 
 On managed PostgreSQL, extension creation may instead require an admin action; ask the database provider to install `citext` and `btree_gist`, then rerun the script as `pixels`. The failed script is transactional, so it leaves no partial tables.
 
+When using pgAdmin's Query Tool, a failed statement inside this script leaves its explicit transaction aborted. Every later query in that same tool then fails with `SQLSTATE 25P02: current transaction is aborted`. This is not a second permission error: run `ROLLBACK;` first (or close and reconnect the Query Tool), then perform the owner `GRANT` in a separate admin connection, and rerun the script as `pixels` in a fresh session.
+
 ## Tests and checks
 
 ```bash

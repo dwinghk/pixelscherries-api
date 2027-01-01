@@ -15,6 +15,9 @@
 --   * The role needs USAGE and CREATE on schema public. It also needs CREATE
 --     on the database for citext and btree_gist, or those extensions must
 --     already be installed by a privileged role.
+--   * If this fails inside pgAdmin's Query Tool, execute ROLLBACK; (or close
+--     and reconnect the Query Tool) before running any further query. The
+--     aborted transaction rejects everything until it ends (SQLSTATE 25P02).
 --
 -- Future schema changes belong in goose migrations, not in this baseline file.
 
