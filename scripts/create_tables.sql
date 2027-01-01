@@ -12,13 +12,26 @@
 --   * It records goose versions 0, 1 and 2, so a later `migrate up` is a no-op.
 --   * If tables already exist, the transaction fails. Do not work around that;
 --     inspect the existing schema and goose_db_version instead.
---   * The role needs CREATE on the database for citext and btree_gist.
+--   * The role needs USAGE and CREATE on schema public. It also needs CREATE
+--     on the database for citext and btree_gist, or those extensions must
+--     already be installed by a privileged role.
 --
 -- Future schema changes belong in goose migrations, not in this baseline file.
 
 BEGIN;
 
 SET search_path TO public;
+
+DO $$
+BEGIN
+    IF NOT has_schema_privilege(current_user, 'public', 'USAGE')
+       OR NOT has_schema_privilege(current_user, 'public', 'CREATE') THEN
+        RAISE EXCEPTION
+            'role % lacks USAGE/CREATE on schema public. Ask the database owner to run: GRANT USAGE, CREATE ON SCHEMA public TO %;',
+            current_user, current_user;
+    END IF;
+END
+$$;
 
 CREATE EXTENSION IF NOT EXISTS citext;
 CREATE EXTENSION IF NOT EXISTS btree_gist;

@@ -166,7 +166,17 @@ The normal and preferred path is `make migrate` locally, or the API image's `/ap
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/create_tables.sql
 ```
 
-Run it as the same database role as `DATABASE_URL` (for example `pixels`) against the same database (for example `pixelscherries`). The role needs `CREATE` on the database for `citext` and `btree_gist`. If BookingSys tables already exist, let the transaction fail and inspect the existing schema and `goose_db_version`; do not skip the error. Future schema changes still belong in goose migrations, not this baseline file. Before using this fallback, check the API deploy logs — a running empty database usually means the container never started, migrations failed (for example due to extension/`CREATE` privileges), or `DATABASE_URL` points at another database.
+Run it as the same database role as `DATABASE_URL` (for example `pixels`) against the same database (for example `pixelscherries`). The role needs `USAGE` and `CREATE` on schema `public`, plus `CREATE` on the database for `citext` and `btree_gist` (or those extensions must already be installed by a privileged role). If BookingSys tables already exist, let the transaction fail and inspect the existing schema and `goose_db_version`; do not skip the error. Future schema changes still belong in goose migrations, not this baseline file. Before using this fallback, check the API deploy logs — a running empty database usually means the container never started, migrations failed (for example due to extension/`CREATE` privileges), or `DATABASE_URL` points at another database.
+
+If PostgreSQL reports `permission denied for schema public`, connect to `pixelscherries` as the database owner/superuser and grant the API role access, then rerun the script as that API role:
+
+```sql
+GRANT USAGE, CREATE ON SCHEMA public TO pixels;
+-- Only if citext/btree_gist are not installed and pixels must create them:
+-- GRANT CREATE ON DATABASE pixelscherries TO pixels;
+```
+
+On managed PostgreSQL, extension creation may instead require an admin action; ask the database provider to install `citext` and `btree_gist`, then rerun the script as `pixels`. The failed script is transactional, so it leaves no partial tables.
 
 ## Tests and checks
 
