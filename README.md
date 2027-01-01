@@ -158,6 +158,16 @@ Environment variables only; `internal/config` validates and fails fast (aggregat
 - sqlc config is `db/sqlc.yaml`; queries in `db/queries/identity.sql`; generated code is committed under `internal/dbgen` and must never be hand-edited. Regenerate with `make sqlc` (pinned `sqlc/sqlc:1.29.0` Docker image).
 - No `updated_at` triggers; writes set them explicitly. Later slices add the remaining tables from the architecture doc.
 
+### Manual baseline recovery (empty database only)
+
+The normal and preferred path is `make migrate` locally, or the API image's `/app/migrate up` on startup. If the API image cannot run migrations and the target database is completely empty, [scripts/create_tables.sql](scripts/create_tables.sql) creates the same baseline as migrations 1 and 2 and records goose versions 0, 1 and 2, so a later `migrate up` is a no-op.
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/create_tables.sql
+```
+
+Run it as the same database role as `DATABASE_URL` (for example `pixels`) against the same database (for example `pixelscherries`). The role needs `CREATE` on the database for `citext` and `btree_gist`. If BookingSys tables already exist, let the transaction fail and inspect the existing schema and `goose_db_version`; do not skip the error. Future schema changes still belong in goose migrations, not this baseline file. Before using this fallback, check the API deploy logs — a running empty database usually means the container never started, migrations failed (for example due to extension/`CREATE` privileges), or `DATABASE_URL` points at another database.
+
 ## Tests and checks
 
 ```bash
