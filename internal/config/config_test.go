@@ -50,7 +50,7 @@ func TestLoadAPIDefaults(t *testing.T) {
 	if cfg.CookieDomain != "" {
 		t.Errorf("CookieDomain = %q, want empty", cfg.CookieDomain)
 	}
-	if !reflect.DeepEqual(cfg.CORSAllowedOrigins, []string{"http://localhost:5173"}) {
+	if !reflect.DeepEqual(cfg.CORSAllowedOrigins, []string{"http://localhost:8081"}) {
 		t.Errorf("CORSAllowedOrigins = %#v", cfg.CORSAllowedOrigins)
 	}
 	if cfg.LoginRateLimitPerMinute != 10 {

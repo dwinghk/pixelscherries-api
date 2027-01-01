@@ -59,7 +59,7 @@ func LoadAPI(lookup func(string) (string, bool)) (Config, error) {
 		HTTPAddr:                ":8080",
 		JWTAccessTTL:            15 * time.Minute,
 		RefreshTokenTTL:         720 * time.Hour,
-		CORSAllowedOrigins:      []string{"http://localhost:5173"},
+		CORSAllowedOrigins:      []string{"http://localhost:8081"},
 		LoginRateLimitPerMinute: 10,
 		LoginRateBurst:          5,
 		ShutdownTimeout:         10 * time.Second,

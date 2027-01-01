@@ -171,6 +171,9 @@ func TestLoginMeRefreshLogoutFlow(t *testing.T) {
 	if loginResp.StatusCode != http.StatusOK {
 		t.Fatalf("login status = %d, want 200 (body %s)", loginResp.StatusCode, loginBody)
 	}
+	if got := loginResp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("login Cache-Control = %q, want no-store", got)
+	}
 	rawLogin := string(loginBody)
 	if strings.Contains(rawLogin, "password_hash") {
 		t.Fatal("login body contains password_hash")
@@ -214,6 +217,9 @@ func TestLoginMeRefreshLogoutFlow(t *testing.T) {
 	if meResp.StatusCode != http.StatusOK {
 		t.Fatalf("/me status = %d, want 200 (body %s)", meResp.StatusCode, meBody)
 	}
+	if got := meResp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("/me Cache-Control = %q, want no-store", got)
+	}
 	var me struct {
 		Data struct {
 			User identity.UserResponse `json:"user"`
@@ -229,6 +235,9 @@ func TestLoginMeRefreshLogoutFlow(t *testing.T) {
 	refreshResp, refreshBody := doRequest(t, client, http.MethodPost, base+"/api/v1/auth/refresh", nil, nil)
 	if refreshResp.StatusCode != http.StatusOK {
 		t.Fatalf("refresh status = %d, want 200 (body %s)", refreshResp.StatusCode, refreshBody)
+	}
+	if got := refreshResp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("refresh Cache-Control = %q, want no-store", got)
 	}
 	rotated := decodeAuth(t, refreshBody)
 	if rotated.AccessToken == "" || rotated.AccessToken == login.AccessToken {
@@ -252,6 +261,9 @@ func TestLoginMeRefreshLogoutFlow(t *testing.T) {
 	logoutResp, logoutBody := doRequest(t, client, http.MethodPost, base+"/api/v1/auth/logout", nil, nil)
 	if logoutResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("logout status = %d, want 204 (body %s)", logoutResp.StatusCode, logoutBody)
+	}
+	if got := logoutResp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("logout Cache-Control = %q, want no-store", got)
 	}
 	setCookie := logoutResp.Header.Get("Set-Cookie")
 	if !strings.Contains(setCookie, identity.RefreshCookieName+"=") || !strings.Contains(setCookie, "Max-Age=0") {
@@ -277,6 +289,37 @@ func TestLoginMeRefreshLogoutFlow(t *testing.T) {
 	headerID := anonResp.Header.Get("X-Request-ID")
 	if headerID == "" || headerID != envelope.Error.RequestID {
 		t.Errorf("request id mismatch: header %q body %q", headerID, envelope.Error.RequestID)
+	}
+}
+
+func TestCrossSiteSimpleLoginIsRejected(t *testing.T) {
+	server, _, _ := newTestServer(t, nil)
+	client := &http.Client{Timeout: 5 * time.Second}
+	base := server.URL
+
+	evilHeaders := jsonHeaders()
+	evilHeaders["Origin"] = "https://evil.test"
+	evilResp, evilBody := doRequest(t, client, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("admin@serenity.hk", "password"), evilHeaders)
+	if evilResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-site login status = %d, want 403 (body %s)", evilResp.StatusCode, evilBody)
+	}
+	if len(evilResp.Cookies()) != 0 {
+		t.Fatalf("cross-site login set cookies: %v", evilResp.Cookies())
+	}
+	if envelope := decodeErrorEnvelope(t, evilBody); envelope.Error.Code != "forbidden" {
+		t.Errorf("cross-site login error code = %q, want forbidden", envelope.Error.Code)
+	}
+
+	allowedHeaders := jsonHeaders()
+	allowedHeaders["Origin"] = "http://localhost:5173"
+	allowedResp, allowedBody := doRequest(t, client, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("admin@serenity.hk", "password"), allowedHeaders)
+	if allowedResp.StatusCode != http.StatusOK {
+		t.Fatalf("allowed-origin login status = %d, want 200 (body %s)", allowedResp.StatusCode, allowedBody)
+	}
+	if findCookie(allowedResp.Cookies(), identity.RefreshCookieName) == nil {
+		t.Fatal("allowed-origin login did not set the refresh cookie")
 	}
 }
 

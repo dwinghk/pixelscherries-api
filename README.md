@@ -5,7 +5,7 @@ Go backend for the WhatsApp-first booking + CRM SaaS. It owns the API, the Meta 
 - modular-monolith layout with `cmd/{api,migrate,seed}`, `internal/platform`, `internal/modules/identity`, `internal/app`, `internal/dbgen` (sqlc), `internal/testutil`
 - Postgres baseline migrations (goose) for tenancy, identity, catalog and client tables
 - email/password login with argon2id, HS256 JWT access tokens, rotating refresh-token sessions in Postgres, logout and `GET /me`
-- chi middleware: request id, panic recovery, structured request logging, CORS, in-process per-IP login rate limit, `RequireAuth`/`RequireRole`/`RequireTenant`
+- chi middleware: request id, panic recovery, structured request logging, CORS, unsafe-method origin guard, in-process per-IP login rate limit, `RequireAuth`/`RequireRole`/`RequireTenant`
 - dev seed, Docker Compose Postgres, real-Postgres integration tests, Makefile targets
 
 ## Prerequisites
@@ -60,6 +60,8 @@ Auth mechanics:
 - Password hashes are argon2id PHC strings (`m=65536,t=3,p=2`, 16-byte salt, 32-byte key). Unknown emails are verified against a dummy hash of the same cost.
 - Access token: HS256 JWT, issuer `bookingsys-api`, 15m default TTL, claims `sub`, `role`, `business_id`, `jti`, `iat`, `exp`. Send it as `Authorization: Bearer …`.
 - Refresh token: 32 random bytes, only its SHA-256 hash is stored in `user_sessions`; 30-day default TTL. It is returned only in the cookie `refresh_token` (`Path=/api/v1/auth`, `HttpOnly`, `SameSite=Lax`, `Secure` from config, MaxAge = refresh TTL). Every refresh rotates it; the old token is rejected. Logout revokes the presented session.
+- CSRF/origin protection: unsafe methods (`POST`, `PUT`, `PATCH`, `DELETE`) are rejected with `403 forbidden` when a browser `Origin` is present and not exactly in `CORS_ALLOWED_ORIGINS`, or when `Sec-Fetch-Site: cross-site` is present without an allowed Origin. Requests without either browser header (for example curl or server-to-server) are allowed. The `SameSite=Lax` refresh cookie remains an independent layer. Keep the frontend and API on the same site so credentialed refresh requests send the cookie.
+- Auth JSON responses, including logout's `204`, send `Cache-Control: no-store`.
 - `POST /api/v1/auth/login` is limited in-process per client IP (RemoteAddr; forwarded headers are not trusted in this slice). Defaults: 10 requests/minute, burst 5.
 - `/me` and refresh re-check the database and reject/disallow disabled or missing users. Access tokens themselves stay valid until expiry (≤15m).
 - Login example:
@@ -129,7 +131,7 @@ Environment variables only; `internal/config` validates and fails fast (aggregat
 | `REFRESH_TOKEN_TTL` | `720h` | must be > 0 |
 | `COOKIE_SECURE` | `false` | must be `true` when `APP_ENV=production` |
 | `COOKIE_DOMAIN` | empty | optional refresh-cookie Domain |
-| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173` | comma-separated absolute http/https origins; no wildcard |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:8081` | comma-separated absolute http/https origins; no wildcard |
 | `LOGIN_RATE_LIMIT_PER_MINUTE` | `10` | > 0 |
 | `LOGIN_RATE_BURST` | `5` | positive integer |
 | `SHUTDOWN_TIMEOUT` | `10s` | graceful HTTP shutdown timeout |

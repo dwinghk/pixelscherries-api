@@ -96,6 +96,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		httpserver.RequestLogger(logger),
 		httpserver.Recovery(logger),
 		httpserver.CORS(cfg.CORSAllowedOrigins),
+		httpserver.GuardUnsafeOrigins(cfg.CORSAllowedOrigins),
 	)
 
 	router.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {

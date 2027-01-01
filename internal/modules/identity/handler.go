@@ -127,6 +127,8 @@ func (h *Handler) authResponse(result AuthResult) AuthResponse {
 }
 
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
 	request, err := decodeLoginRequest(w, r)
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
@@ -162,6 +164,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
 	cookie, err := r.Cookie(RefreshCookieName)
 	if err != nil || cookie.Value == "" {
 		httpserver.WriteError(w, r, http.StatusUnauthorized, "invalid_refresh_token", "Invalid or expired session.")
@@ -186,6 +190,8 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
 	if cookie, err := r.Cookie(RefreshCookieName); err == nil && cookie.Value != "" {
 		if err := h.svc.Logout(r.Context(), cookie.Value); err != nil {
 			h.logger.Error(
@@ -200,6 +206,8 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
 	principal, ok := authn.PrincipalFromContext(r.Context())
 	if !ok {
 		httpserver.WriteError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required.")
