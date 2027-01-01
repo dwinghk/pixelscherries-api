@@ -72,6 +72,16 @@ curl -i -c /tmp/bookingsys-cookies.txt -H 'Content-Type: application/json' \
   http://localhost:8080/api/v1/auth/login
 ```
 
+### Browser client integration
+
+The companion frontend keeps the access token in JavaScript memory only and sends the refresh token automatically through the HttpOnly cookie. For a browser deployment:
+
+- Put the exact SPA origin in `CORS_ALLOWED_ORIGINS`. Wildcards and trailing slashes are rejected.
+- Serve the SPA and API from the same site (for example `cherries.pixelswoods.com` and `api.pixelswoods.com`) so the `SameSite=Lax` cookie is sent on login/refresh/logout.
+- Keep `COOKIE_SECURE=true` and use HTTPS in production.
+- The SPA's production build uses the same public API origin both as its API base and in its CSP `connect-src`.
+- The origin guard rejects unsafe cross-site requests before they reach a handler; `GET /me` still requires a valid Bearer access token.
+
 ## Docker / Dokploy deployment
 
 The repository root contains a multi-stage `Dockerfile` that builds `/app/api`, `/app/migrate` and `/app/bootstrap`. `docker-entrypoint.sh` waits for Postgres (30 attempts, 2s apart), applies pending goose migrations, optionally bootstraps the first super admin, then starts the API.
