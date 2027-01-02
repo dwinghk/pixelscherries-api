@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,6 +23,27 @@ type Repository struct {
 
 func NewRepository(pool *pgxpool.Pool) *Repository {
 	return &Repository{pool: pool, queries: dbgen.New(pool)}
+}
+
+func (r *Repository) WithinTx(ctx context.Context, fn func(*Repository) error) error {
+	if r.pool == nil {
+		return errors.New("admin: nested transactions are not supported")
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("admin: begin transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+	txRepo := &Repository{queries: dbgen.New(tx)}
+	if err := fn(txRepo); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("admin: commit transaction: %w", err)
+	}
+	return nil
 }
 
 func textValue(value any) string {
@@ -187,4 +209,91 @@ func (r *Repository) ListAuditLogs(ctx context.Context, filters AuditFilters) ([
 		})
 	}
 	return items, total, nil
+}
+
+func (r *Repository) CreateBusiness(ctx context.Context, params dbgen.AdminCreateBusinessParams) error {
+	if err := r.queries.AdminCreateBusiness(ctx, params); err != nil {
+		return fmt.Errorf("admin: create business: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) CreateShopAdmin(ctx context.Context, params dbgen.AdminCreateShopAdminParams) error {
+	if err := r.queries.AdminCreateShopAdmin(ctx, params); err != nil {
+		return fmt.Errorf("admin: create shop admin: %w", err)
+	}
+	return nil
+}
+
+type AuditWrite struct {
+	ID          uuid.UUID
+	BusinessID  uuid.UUID
+	ActorUserID uuid.UUID
+	Action      string
+	EntityType  string
+	EntityID    uuid.UUID
+	Metadata    string
+	IP          string
+}
+
+func (r *Repository) AppendAudit(ctx context.Context, entry AuditWrite) error {
+	if err := r.queries.AdminAppendAudit(ctx, dbgen.AdminAppendAuditParams{
+		ID:          entry.ID,
+		BusinessID:  entry.BusinessID,
+		ActorUserID: entry.ActorUserID,
+		Action:      entry.Action,
+		EntityType:  entry.EntityType,
+		EntityID:    entry.EntityID,
+		Metadata:    entry.Metadata,
+		Ip:          entry.IP,
+	}); err != nil {
+		return fmt.Errorf("admin: append audit: %w", err)
+	}
+	return nil
+}
+
+type BusinessForUpdate struct {
+	ID       uuid.UUID
+	Name     string
+	Slug     string
+	Plan     string
+	Status   string
+	Phone    *string
+	Whatsapp *string
+}
+
+func (r *Repository) GetBusinessForUpdate(ctx context.Context, id uuid.UUID) (BusinessForUpdate, error) {
+	row, err := r.queries.AdminGetBusinessForUpdate(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return BusinessForUpdate{}, ErrBusinessNotFound
+		}
+		return BusinessForUpdate{}, fmt.Errorf("admin: lock business: %w", err)
+	}
+	return BusinessForUpdate{
+		ID: row.ID, Name: row.Name, Slug: row.Slug, Plan: row.Plan, Status: row.Status,
+		Phone: row.PhoneE164, Whatsapp: row.WhatsappE164,
+	}, nil
+}
+
+func (r *Repository) UpdateBusiness(ctx context.Context, params dbgen.AdminUpdateBusinessParams) error {
+	if err := r.queries.AdminUpdateBusiness(ctx, params); err != nil {
+		return fmt.Errorf("admin: update business: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) RevokeBusinessSessions(ctx context.Context, businessID uuid.UUID, at time.Time) error {
+	if err := r.queries.AdminRevokeBusinessSessions(ctx, dbgen.AdminRevokeBusinessSessionsParams{
+		RevokedAt:  pgtype.Timestamptz{Time: at, Valid: true},
+		BusinessID: businessID,
+	}); err != nil {
+		return fmt.Errorf("admin: revoke business sessions: %w", err)
+	}
+	return nil
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }

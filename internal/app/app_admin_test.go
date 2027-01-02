@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"strings"
 	"testing"
@@ -33,6 +34,76 @@ func adminGet(t *testing.T, base, path, token string) (*http.Response, []byte) {
 	t.Helper()
 	headers := adminHeaders(token)
 	return doRequest(t, &http.Client{Timeout: 5 * time.Second}, http.MethodGet, base+path, nil, headers)
+}
+
+func adminJSON(t *testing.T, base, method, path, token string, payload any) (*http.Response, []byte) {
+	t.Helper()
+	var body []byte
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal request: %v", err)
+		}
+		body = encoded
+	}
+	headers := adminHeaders(token)
+	if payload != nil {
+		headers["Content-Type"] = "application/json"
+	}
+	return doRequest(t, &http.Client{Timeout: 5 * time.Second}, method, base+path, body, headers)
+}
+
+func loginWithPassword(t *testing.T, base, email, password string) identity.AuthResponse {
+	t.Helper()
+	response, body := doRequest(t, &http.Client{Timeout: 5 * time.Second}, http.MethodPost,
+		base+"/api/v1/auth/login", loginBody(email, password), jsonHeaders())
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("login %s: status %d (body %s)", email, response.StatusCode, body)
+	}
+	return decodeAuth(t, body)
+}
+
+func validCreateBusinessPayload(slug, ownerEmail string) map[string]any {
+	return map[string]any{
+		"name":           "New Shop " + slug,
+		"slug":           slug,
+		"timezone":       "Asia/Hong_Kong",
+		"currency":       "HKD",
+		"plan":           "starter",
+		"phone":          "+85221234567",
+		"whatsapp":       "+85291234567",
+		"owner_name":     "Shop Owner",
+		"owner_email":    ownerEmail,
+		"owner_password": "correct-horse-battery",
+	}
+}
+
+func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	if err := pool.QueryRow(context.Background(), query, args...).Scan(&count); err != nil {
+		t.Fatalf("count rows: %v", err)
+	}
+	return count
+}
+
+func createAdminBusinessThroughAPI(t *testing.T, base, token, slug, ownerEmail, ownerPassword string) string {
+	t.Helper()
+	payload := validCreateBusinessPayload(slug, ownerEmail)
+	payload["owner_password"] = ownerPassword
+	response, body := adminJSON(t, base, http.MethodPost, "/api/v1/admin/businesses", token, payload)
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("create business status = %d (body %s)", response.StatusCode, body)
+	}
+	var created struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || created.Data.ID == "" {
+		t.Fatalf("decode created business: %v (body %s)", err, body)
+	}
+	return created.Data.ID
 }
 
 func insertAdminBusiness(t *testing.T, pool *pgxpool.Pool, name, slug, plan, status string) uuid.UUID {
@@ -454,5 +525,338 @@ func TestAdminActorRecheckOnStaleToken(t *testing.T) {
 		if envelope := decodeErrorEnvelope(t, body); envelope.Error.Code != "forbidden" {
 			t.Errorf("%s stale code = %q, want forbidden", path, envelope.Error.Code)
 		}
+	}
+}
+
+func TestAdminCreateBusinessWithFirstOwner(t *testing.T) {
+	server, db, logs := newTestServer(t, nil)
+	base := server.URL
+	super := adminLogin(t, base, "super@platform.hk")
+	payload := validCreateBusinessPayload("new-shop", "new-owner@example.com")
+
+	response, body := adminJSON(t, base, http.MethodPost, "/api/v1/admin/businesses", super.AccessToken, payload)
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("create status = %d (body %s)", response.StatusCode, body)
+	}
+	var created struct {
+		Data struct {
+			ID       string  `json:"id"`
+			Name     string  `json:"name"`
+			Slug     string  `json:"slug"`
+			Phone    *string `json:"phone"`
+			Whatsapp *string `json:"whatsapp"`
+			Owner    *struct {
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Email string `json:"email"`
+			} `json:"owner"`
+			Usage struct {
+				Users int64 `json:"users"`
+			} `json:"usage"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil {
+		t.Fatalf("decode created business: %v (body %s)", err, body)
+	}
+	if created.Data.Slug != "new-shop" || created.Data.Phone == nil ||
+		*created.Data.Phone != "+85221234567" || created.Data.Whatsapp == nil ||
+		*created.Data.Whatsapp != "+85291234567" || created.Data.Owner == nil ||
+		created.Data.Owner.Email != "new-owner@example.com" || created.Data.Usage.Users != 1 {
+		t.Errorf("created business = %+v", created.Data)
+	}
+	for _, secret := range []string{"correct-horse-battery", "$argon2id$"} {
+		if strings.Contains(string(body), secret) {
+			t.Fatalf("create response contains secret material (%q)", secret)
+		}
+	}
+	if strings.Contains(logs.String(), "correct-horse-battery") {
+		t.Fatal("request log contains the owner password")
+	}
+
+	var phone string
+	var ownerRole, ownerStatus, passwordHash string
+	var roleCount int64
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT phone_e164 FROM businesses WHERE slug = 'new-shop'`,
+	).Scan(&phone); err != nil {
+		t.Fatalf("read created business: %v", err)
+	}
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT role, status, password_hash FROM users WHERE email = 'new-owner@example.com'`,
+	).Scan(&ownerRole, &ownerStatus, &passwordHash); err != nil {
+		t.Fatalf("read created owner: %v", err)
+	}
+	if phone != "+85221234567" || ownerRole != "shop_admin" || ownerStatus != "active" ||
+		!strings.HasPrefix(passwordHash, "$argon2id$") {
+		t.Errorf("created rows: phone=%q owner=%s/%s hashPrefix=%t", phone, ownerRole, ownerStatus, strings.HasPrefix(passwordHash, "$argon2id$"))
+	}
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM users WHERE business_id = (SELECT id FROM businesses WHERE slug = 'new-shop') AND role = 'shop_admin'`,
+	).Scan(&roleCount); err != nil {
+		t.Fatalf("count created shop admins: %v", err)
+	}
+	if roleCount != 1 {
+		t.Errorf("new shop_admin count = %d, want 1", roleCount)
+	}
+	var auditCount int64
+	var auditEmail string
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT count(*), COALESCE(max(metadata->>'owner_email'), '')
+		 FROM audit_logs WHERE business_id = $1::uuid AND action = 'business.created'`,
+		created.Data.ID,
+	).Scan(&auditCount, &auditEmail); err != nil {
+		t.Fatalf("read creation audit: %v", err)
+	}
+	if auditCount != 1 || auditEmail != "new-owner@example.com" {
+		t.Errorf("creation audit count=%d owner_email=%q, want 1/new-owner@example.com", auditCount, auditEmail)
+	}
+
+	owner := loginWithPassword(t, base, "new-owner@example.com", "correct-horse-battery")
+	if owner.User.Role != "shop_admin" || owner.User.BusinessID == nil || *owner.User.BusinessID != created.Data.ID {
+		t.Errorf("created owner login = %+v", owner.User)
+	}
+}
+
+func TestAdminCreateValidationAndConflicts(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+	super := adminLogin(t, base, "super@platform.hk")
+	beforeBusinesses := countRows(t, db.Pool, `SELECT count(*) FROM businesses`)
+	beforeUsers := countRows(t, db.Pool, `SELECT count(*) FROM users`)
+	beforeAudit := countRows(t, db.Pool, `SELECT count(*) FROM audit_logs`)
+
+	invalid := []func(map[string]any){
+		func(p map[string]any) { p["name"] = "" },
+		func(p map[string]any) { p["slug"] = "Bad Slug" },
+		func(p map[string]any) { p["timezone"] = "Mars/Olympus" },
+		func(p map[string]any) { p["currency"] = "HK" },
+		func(p map[string]any) { p["plan"] = "bad plan" },
+		func(p map[string]any) { p["phone"] = "85212345678" },
+		func(p map[string]any) { p["whatsapp"] = "85212345678" },
+		func(p map[string]any) { p["owner_password"] = "short" },
+		func(p map[string]any) { delete(p, "owner_email") },
+		func(p map[string]any) { p["extra"] = true },
+	}
+	for index, mutate := range invalid {
+		payload := validCreateBusinessPayload("invalid-shop", "invalid@example.com")
+		mutate(payload)
+		response, body := adminJSON(t, base, http.MethodPost, "/api/v1/admin/businesses", super.AccessToken, payload)
+		if response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid case %d: status %d, want 400 (body %s)", index, response.StatusCode, body)
+		}
+	}
+	if after := countRows(t, db.Pool, `SELECT count(*) FROM businesses`); after != beforeBusinesses {
+		t.Errorf("businesses after invalid creates = %d, want %d", after, beforeBusinesses)
+	}
+	if after := countRows(t, db.Pool, `SELECT count(*) FROM users`); after != beforeUsers {
+		t.Errorf("users after invalid creates = %d, want %d", after, beforeUsers)
+	}
+	if after := countRows(t, db.Pool, `SELECT count(*) FROM audit_logs`); after != beforeAudit {
+		t.Errorf("audit rows after invalid creates = %d, want %d", after, beforeAudit)
+	}
+
+	createAdminBusinessThroughAPI(t, base, super.AccessToken, "conflict-shop", "conflict-owner@example.com", "correct-horse-battery")
+	duplicateSlug := validCreateBusinessPayload("conflict-shop", "other-owner@example.com")
+	response, body := adminJSON(t, base, http.MethodPost, "/api/v1/admin/businesses", super.AccessToken, duplicateSlug)
+	if response.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate slug status = %d, want 409 (body %s)", response.StatusCode, body)
+	}
+	duplicateEmail := validCreateBusinessPayload("other-shop", "conflict-owner@example.com")
+	response, body = adminJSON(t, base, http.MethodPost, "/api/v1/admin/businesses", super.AccessToken, duplicateEmail)
+	if response.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate email status = %d, want 409 (body %s)", response.StatusCode, body)
+	}
+	if after := countRows(t, db.Pool, `SELECT count(*) FROM businesses`); after != beforeBusinesses+1 {
+		t.Errorf("businesses after conflicts = %d, want %d", after, beforeBusinesses+1)
+	}
+	if after := countRows(t, db.Pool, `SELECT count(*) FROM users`); after != beforeUsers+1 {
+		t.Errorf("users after conflicts = %d, want %d", after, beforeUsers+1)
+	}
+	if after := countRows(t, db.Pool, `SELECT count(*) FROM audit_logs`); after != beforeAudit+1 {
+		t.Errorf("audit rows after conflicts = %d, want %d", after, beforeAudit+1)
+	}
+}
+
+func TestAdminUpdateContactsPlanStatusAndSuspension(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+	super := adminLogin(t, base, "super@platform.hk")
+	businessID := createAdminBusinessThroughAPI(t, base, super.AccessToken,
+		"update-shop", "update-owner@example.com", "correct-horse-battery")
+	path := "/api/v1/admin/businesses/" + businessID
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	ownerClient := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	loginResp, loginPayload := doRequest(t, ownerClient, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("update-owner@example.com", "correct-horse-battery"), jsonHeaders())
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("owner login status = %d (body %s)", loginResp.StatusCode, loginPayload)
+	}
+	ownerSession := decodeAuth(t, loginPayload)
+
+	auditCount := func(action string) int64 {
+		return countRows(t, db.Pool,
+			`SELECT count(*) FROM audit_logs WHERE business_id = $1::uuid AND action = $2`, businessID, action)
+	}
+	response, body := adminJSON(t, base, http.MethodPatch, path, super.AccessToken, map[string]any{"plan": "growth"})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("plan patch status = %d (body %s)", response.StatusCode, body)
+	}
+	if !strings.Contains(string(body), `"plan":"growth"`) || auditCount("business.plan_changed") != 1 {
+		t.Errorf("plan patch body=%s audit=%d", body, auditCount("business.plan_changed"))
+	}
+	response, body = adminJSON(t, base, http.MethodPatch, path, super.AccessToken,
+		map[string]any{"phone": "+85222223333", "whatsapp": "+85292223333"})
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("contact patch status = %d (body %s)", response.StatusCode, body)
+	}
+	if !strings.Contains(string(body), `"phone":"+85222223333"`) || auditCount("business.updated") != 1 {
+		t.Errorf("contact patch body=%s audit=%d", body, auditCount("business.updated"))
+	}
+	var contactFields string
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT metadata->>'fields' FROM audit_logs WHERE business_id = $1::uuid AND action = 'business.updated'`,
+		businessID,
+	).Scan(&contactFields); err != nil {
+		t.Fatalf("read contact audit: %v", err)
+	}
+	if !strings.Contains(contactFields, "phone") || !strings.Contains(contactFields, "whatsapp") {
+		t.Errorf("contact audit fields = %q, want phone and whatsapp", contactFields)
+	}
+	planAuditBefore := auditCount("business.plan_changed")
+	response, _ = adminJSON(t, base, http.MethodPatch, path, super.AccessToken, map[string]any{"plan": "growth"})
+	if response.StatusCode != http.StatusOK || auditCount("business.plan_changed") != planAuditBefore {
+		t.Errorf("no-op patch status=%d audit changed=%d, want 200/no change", response.StatusCode, auditCount("business.plan_changed"))
+	}
+	for _, invalidPatch := range []map[string]any{
+		{}, {"status": "deleted"}, {"phone": "123"}, {"plan": "bad plan"}, {"unknown": true},
+	} {
+		response, body := adminJSON(t, base, http.MethodPatch, path, super.AccessToken, invalidPatch)
+		if response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid patch %v: status %d, want 400 (body %s)", invalidPatch, response.StatusCode, body)
+		}
+	}
+
+	response, body = adminJSON(t, base, http.MethodPatch, path, super.AccessToken, map[string]any{"status": "suspended"})
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), `"status":"suspended"`) ||
+		auditCount("business.status_changed") != 1 {
+		t.Fatalf("suspend patch status=%d body=%s audit=%d", response.StatusCode, body, auditCount("business.status_changed"))
+	}
+	blockedClient := &http.Client{Timeout: 5 * time.Second}
+	blockedResp, blockedBody := doRequest(t, blockedClient, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("update-owner@example.com", "correct-horse-battery"), jsonHeaders())
+	if blockedResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("suspended owner login status = %d, want 403 (body %s)", blockedResp.StatusCode, blockedBody)
+	}
+	if envelope := decodeErrorEnvelope(t, blockedBody); envelope.Error.Code != "business_unavailable" {
+		t.Errorf("suspended owner login code = %q", envelope.Error.Code)
+	}
+	refreshResp, _ := doRequest(t, ownerClient, http.MethodPost, base+"/api/v1/auth/refresh", nil, nil)
+	if refreshResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("suspended owner refresh status = %d, want 401", refreshResp.StatusCode)
+	}
+	meResp, _ := doRequest(t, blockedClient, http.MethodGet, base+"/api/v1/me", nil,
+		map[string]string{"Authorization": "Bearer " + ownerSession.AccessToken})
+	if meResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("suspended owner /me status = %d, want 401", meResp.StatusCode)
+	}
+	response, body = adminJSON(t, base, http.MethodPatch, path, super.AccessToken, map[string]any{"status": "active"})
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), `"status":"active"`) {
+		t.Fatalf("reactivate patch status=%d body=%s", response.StatusCode, body)
+	}
+	loginWithPassword(t, base, "update-owner@example.com", "correct-horse-battery")
+}
+
+func TestAdminMutationAuthorizationAndAuditRollback(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+	super := adminLogin(t, base, "super@platform.hk")
+	shop := adminLogin(t, base, "admin@serenity.hk")
+	staff := adminLogin(t, base, "staff@serenity.hk")
+	var seedID uuid.UUID
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT id FROM businesses WHERE slug = 'serenity-massage'`,
+	).Scan(&seedID); err != nil {
+		t.Fatalf("read seed business: %v", err)
+	}
+	createPath := "/api/v1/admin/businesses"
+	updatePath := createPath + "/" + seedID.String()
+	createPayload := validCreateBusinessPayload("auth-shop", "auth-owner@example.com")
+
+	for name, token := range map[string]string{"anonymous": "", "shop": shop.AccessToken, "staff": staff.AccessToken} {
+		response, body := adminJSON(t, base, http.MethodPost, createPath, token, createPayload)
+		if response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s create status = %d (body %s)", name, response.StatusCode, body)
+		}
+		response, body = adminJSON(t, base, http.MethodPatch, updatePath, token, map[string]any{"plan": "growth"})
+		if response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s update status = %d (body %s)", name, response.StatusCode, body)
+		}
+	}
+
+	if _, err := db.Pool.Exec(context.Background(),
+		`UPDATE users SET status = 'disabled' WHERE email = 'super@platform.hk'::citext`,
+	); err != nil {
+		t.Fatalf("disable super admin: %v", err)
+	}
+	response, body := adminJSON(t, base, http.MethodPost, createPath, super.AccessToken, createPayload)
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("stale super create status = %d, want 403 (body %s)", response.StatusCode, body)
+	}
+	response, body = adminJSON(t, base, http.MethodPatch, updatePath, super.AccessToken, map[string]any{"plan": "growth"})
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("stale super update status = %d, want 403 (body %s)", response.StatusCode, body)
+	}
+}
+
+func TestAdminAuditInsertFailureRollsBack(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+	super := adminLogin(t, base, "super@platform.hk")
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `
+		CREATE OR REPLACE FUNCTION test_fail_audit_insert() RETURNS trigger AS $$
+		BEGIN RAISE EXCEPTION 'forced audit failure'; END
+		$$ LANGUAGE plpgsql;
+		CREATE TRIGGER test_fail_audit_insert BEFORE INSERT ON audit_logs
+		FOR EACH ROW EXECUTE FUNCTION test_fail_audit_insert();
+	`); err != nil {
+		t.Fatalf("install audit failure trigger: %v", err)
+	}
+	defer func() {
+		_, _ = db.Pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS test_fail_audit_insert ON audit_logs; DROP FUNCTION IF EXISTS test_fail_audit_insert();`)
+	}()
+
+	businessesBefore := countRows(t, db.Pool, `SELECT count(*) FROM businesses`)
+	usersBefore := countRows(t, db.Pool, `SELECT count(*) FROM users`)
+	auditBefore := countRows(t, db.Pool, `SELECT count(*) FROM audit_logs`)
+	response, body := adminJSON(t, base, http.MethodPost, "/api/v1/admin/businesses", super.AccessToken,
+		validCreateBusinessPayload("rollback-shop", "rollback-owner@example.com"))
+	if response.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("create with failing audit status = %d, want 500 (body %s)", response.StatusCode, body)
+	}
+	if countRows(t, db.Pool, `SELECT count(*) FROM businesses`) != businessesBefore ||
+		countRows(t, db.Pool, `SELECT count(*) FROM users`) != usersBefore ||
+		countRows(t, db.Pool, `SELECT count(*) FROM audit_logs`) != auditBefore {
+		t.Error("failed audit create left partial business/user/audit rows")
+	}
+	var seedID uuid.UUID
+	if err := db.Pool.QueryRow(ctx, `SELECT id FROM businesses WHERE slug = 'serenity-massage'`).Scan(&seedID); err != nil {
+		t.Fatalf("read seed business: %v", err)
+	}
+	response, body = adminJSON(t, base, http.MethodPatch, "/api/v1/admin/businesses/"+seedID.String(), super.AccessToken,
+		map[string]any{"plan": "growth"})
+	if response.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("update with failing audit status = %d, want 500 (body %s)", response.StatusCode, body)
+	}
+	var plan string
+	if err := db.Pool.QueryRow(ctx, `SELECT plan FROM businesses WHERE id = $1::uuid`, seedID.String()).Scan(&plan); err != nil {
+		t.Fatalf("read seed plan: %v", err)
+	}
+	if plan != "starter" {
+		t.Errorf("plan after failed audit update = %q, want starter", plan)
 	}
 }

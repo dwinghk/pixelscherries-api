@@ -1,8 +1,11 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,6 +22,7 @@ const (
 	defaultPerPage = 20
 	maxPerPage     = 100
 	maxSearchLen   = 100
+	maxBodyBytes   = 1 << 20
 )
 
 type Handler struct {
@@ -66,12 +70,49 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, operation s
 	switch {
 	case errors.Is(err, ErrForbidden):
 		httpserver.WriteError(w, r, http.StatusForbidden, "forbidden", "You do not have permission to access this resource.")
+	case errors.Is(err, ErrValidation):
+		httpserver.WriteError(w, r, http.StatusBadRequest, "validation_error", "Invalid request.")
+	case errors.Is(err, ErrConflict):
+		httpserver.WriteError(w, r, http.StatusConflict, "conflict", "The business slug or owner email is already in use.")
 	case errors.Is(err, ErrBusinessNotFound):
 		httpserver.WriteError(w, r, http.StatusNotFound, "not_found", "Business not found.")
 	default:
 		h.logger.Error(operation+" failed", "error", err, "request_id", httpserver.RequestIDFromContext(r.Context()))
 		httpserver.WriteError(w, r, http.StatusInternalServerError, "internal_error", "Internal server error.")
 	}
+}
+
+func (h *Handler) decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("multiple JSON values")
+		}
+		return err
+	}
+	return nil
+}
+
+func remoteIP(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err == nil {
+		return host
+	}
+	return strings.TrimSpace(remoteAddr)
+}
+
+func (h *Handler) writeDecodeError(w http.ResponseWriter, r *http.Request, err error) {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		httpserver.WriteError(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "Request body too large.")
+		return
+	}
+	httpserver.WriteError(w, r, http.StatusBadRequest, "validation_error", "Invalid request.")
 }
 
 func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +171,47 @@ func (h *Handler) GetBusiness(w http.ResponseWriter, r *http.Request) {
 	business, err := h.svc.GetBusiness(r.Context(), actorID, businessID)
 	if err != nil {
 		h.writeError(w, r, "admin get business", err)
+		return
+	}
+	httpserver.WriteData(w, http.StatusOK, business)
+}
+
+func (h *Handler) CreateBusiness(w http.ResponseWriter, r *http.Request) {
+	actorID, ok := h.actor(w, r)
+	if !ok {
+		return
+	}
+	var input CreateBusinessInput
+	if err := h.decodeJSON(w, r, &input); err != nil {
+		h.writeDecodeError(w, r, err)
+		return
+	}
+	business, err := h.svc.CreateBusiness(r.Context(), actorID, input, remoteIP(r.RemoteAddr))
+	if err != nil {
+		h.writeError(w, r, "admin create business", err)
+		return
+	}
+	httpserver.WriteData(w, http.StatusCreated, business)
+}
+
+func (h *Handler) UpdateBusiness(w http.ResponseWriter, r *http.Request) {
+	actorID, ok := h.actor(w, r)
+	if !ok {
+		return
+	}
+	businessID, err := uuid.Parse(chi.URLParam(r, "businessID"))
+	if err != nil {
+		httpserver.WriteError(w, r, http.StatusNotFound, "not_found", "Business not found.")
+		return
+	}
+	var input UpdateBusinessInput
+	if err := h.decodeJSON(w, r, &input); err != nil {
+		h.writeDecodeError(w, r, err)
+		return
+	}
+	business, err := h.svc.UpdateBusiness(r.Context(), actorID, businessID, input, remoteIP(r.RemoteAddr))
+	if err != nil {
+		h.writeError(w, r, "admin update business", err)
 		return
 	}
 	httpserver.WriteData(w, http.StatusOK, business)

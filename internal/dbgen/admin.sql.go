@@ -29,6 +29,45 @@ func (q *Queries) AdminActorIsActive(ctx context.Context, actorID uuid.UUID) (bo
 	return active, err
 }
 
+const adminAppendAudit = `-- name: AdminAppendAudit :exec
+INSERT INTO audit_logs (id, business_id, actor_user_id, action, entity_type, entity_id, metadata, ip)
+VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::uuid,
+    $4::text,
+    $5::text,
+    $6::uuid,
+    $7::text::jsonb,
+    NULLIF($8::text, '')::inet
+)
+`
+
+type AdminAppendAuditParams struct {
+	ID          uuid.UUID
+	BusinessID  uuid.UUID
+	ActorUserID uuid.UUID
+	Action      string
+	EntityType  string
+	EntityID    uuid.UUID
+	Metadata    string
+	Ip          string
+}
+
+func (q *Queries) AdminAppendAudit(ctx context.Context, arg AdminAppendAuditParams) error {
+	_, err := q.db.Exec(ctx, adminAppendAudit,
+		arg.ID,
+		arg.BusinessID,
+		arg.ActorUserID,
+		arg.Action,
+		arg.EntityType,
+		arg.EntityID,
+		arg.Metadata,
+		arg.Ip,
+	)
+	return err
+}
+
 const adminCountAuditLogs = `-- name: AdminCountAuditLogs :one
 SELECT count(*)::bigint
 FROM audit_logs a
@@ -94,6 +133,78 @@ func (q *Queries) AdminCountBusinesses(ctx context.Context, arg AdminCountBusine
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const adminCreateBusiness = `-- name: AdminCreateBusiness :exec
+INSERT INTO businesses (id, name, slug, timezone, currency, plan, status, phone_e164, whatsapp_e164)
+VALUES (
+    $1::uuid,
+    $2::text,
+    $3::text,
+    $4::text,
+    $5::text,
+    $6::text,
+    'active',
+    $7::text,
+    $8::text
+)
+`
+
+type AdminCreateBusinessParams struct {
+	ID       uuid.UUID
+	Name     string
+	Slug     string
+	Timezone string
+	Currency string
+	Plan     string
+	Phone    string
+	Whatsapp string
+}
+
+func (q *Queries) AdminCreateBusiness(ctx context.Context, arg AdminCreateBusinessParams) error {
+	_, err := q.db.Exec(ctx, adminCreateBusiness,
+		arg.ID,
+		arg.Name,
+		arg.Slug,
+		arg.Timezone,
+		arg.Currency,
+		arg.Plan,
+		arg.Phone,
+		arg.Whatsapp,
+	)
+	return err
+}
+
+const adminCreateShopAdmin = `-- name: AdminCreateShopAdmin :exec
+INSERT INTO users (id, business_id, email, password_hash, name, role, status)
+VALUES (
+    $1::uuid,
+    $2::uuid,
+    $3::citext,
+    $4::text,
+    $5::text,
+    'shop_admin',
+    'active'
+)
+`
+
+type AdminCreateShopAdminParams struct {
+	ID           uuid.UUID
+	BusinessID   uuid.UUID
+	Email        string
+	PasswordHash string
+	Name         string
+}
+
+func (q *Queries) AdminCreateShopAdmin(ctx context.Context, arg AdminCreateShopAdminParams) error {
+	_, err := q.db.Exec(ctx, adminCreateShopAdmin,
+		arg.ID,
+		arg.BusinessID,
+		arg.Email,
+		arg.PasswordHash,
+		arg.Name,
+	)
+	return err
 }
 
 const adminGetBusiness = `-- name: AdminGetBusiness :one
@@ -175,6 +286,39 @@ func (q *Queries) AdminGetBusiness(ctx context.Context, businessID uuid.UUID) (A
 		&i.ServiceCount,
 		&i.ClientCount,
 		&i.UserCount,
+	)
+	return i, err
+}
+
+const adminGetBusinessForUpdate = `-- name: AdminGetBusinessForUpdate :one
+SELECT id, name, slug, plan, status, phone_e164, whatsapp_e164
+FROM businesses
+WHERE id = $1::uuid
+  AND deleted_at IS NULL
+FOR UPDATE
+`
+
+type AdminGetBusinessForUpdateRow struct {
+	ID           uuid.UUID
+	Name         string
+	Slug         string
+	Plan         string
+	Status       string
+	PhoneE164    *string
+	WhatsappE164 *string
+}
+
+func (q *Queries) AdminGetBusinessForUpdate(ctx context.Context, id uuid.UUID) (AdminGetBusinessForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, adminGetBusinessForUpdate, id)
+	var i AdminGetBusinessForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Slug,
+		&i.Plan,
+		&i.Status,
+		&i.PhoneE164,
+		&i.WhatsappE164,
 	)
 	return i, err
 }
@@ -397,4 +541,53 @@ func (q *Queries) AdminOverview(ctx context.Context) (AdminOverviewRow, error) {
 		&i.Staff,
 	)
 	return i, err
+}
+
+const adminRevokeBusinessSessions = `-- name: AdminRevokeBusinessSessions :exec
+UPDATE user_sessions
+SET revoked_at = $1::timestamptz
+WHERE revoked_at IS NULL
+  AND user_id IN (SELECT id FROM users WHERE business_id = $2::uuid)
+`
+
+type AdminRevokeBusinessSessionsParams struct {
+	RevokedAt  pgtype.Timestamptz
+	BusinessID uuid.UUID
+}
+
+func (q *Queries) AdminRevokeBusinessSessions(ctx context.Context, arg AdminRevokeBusinessSessionsParams) error {
+	_, err := q.db.Exec(ctx, adminRevokeBusinessSessions, arg.RevokedAt, arg.BusinessID)
+	return err
+}
+
+const adminUpdateBusiness = `-- name: AdminUpdateBusiness :exec
+UPDATE businesses
+SET plan = $1::text,
+    status = $2::text,
+    phone_e164 = $3::text,
+    whatsapp_e164 = $4::text,
+    updated_at = $5::timestamptz
+WHERE id = $6::uuid
+  AND deleted_at IS NULL
+`
+
+type AdminUpdateBusinessParams struct {
+	Plan      string
+	Status    string
+	Phone     *string
+	Whatsapp  *string
+	UpdatedAt pgtype.Timestamptz
+	ID        uuid.UUID
+}
+
+func (q *Queries) AdminUpdateBusiness(ctx context.Context, arg AdminUpdateBusinessParams) error {
+	_, err := q.db.Exec(ctx, adminUpdateBusiness,
+		arg.Plan,
+		arg.Status,
+		arg.Phone,
+		arg.Whatsapp,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	return err
 }

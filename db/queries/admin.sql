@@ -147,3 +147,65 @@ WHERE (sqlc.arg(actor_query)::text = ''
   AND (sqlc.narg(business_id)::uuid IS NULL OR a.business_id = sqlc.narg(business_id)::uuid)
   AND (sqlc.narg(from_at)::timestamptz IS NULL OR a.created_at >= sqlc.narg(from_at)::timestamptz)
   AND (sqlc.narg(to_at)::timestamptz IS NULL OR a.created_at <= sqlc.narg(to_at)::timestamptz);
+
+-- name: AdminCreateBusiness :exec
+INSERT INTO businesses (id, name, slug, timezone, currency, plan, status, phone_e164, whatsapp_e164)
+VALUES (
+    sqlc.arg(id)::uuid,
+    sqlc.arg(name)::text,
+    sqlc.arg(slug)::text,
+    sqlc.arg(timezone)::text,
+    sqlc.arg(currency)::text,
+    sqlc.arg(plan)::text,
+    'active',
+    sqlc.arg(phone)::text,
+    sqlc.arg(whatsapp)::text
+);
+
+-- name: AdminCreateShopAdmin :exec
+INSERT INTO users (id, business_id, email, password_hash, name, role, status)
+VALUES (
+    sqlc.arg(id)::uuid,
+    sqlc.arg(business_id)::uuid,
+    sqlc.arg(email)::citext,
+    sqlc.arg(password_hash)::text,
+    sqlc.arg(name)::text,
+    'shop_admin',
+    'active'
+);
+
+-- name: AdminAppendAudit :exec
+INSERT INTO audit_logs (id, business_id, actor_user_id, action, entity_type, entity_id, metadata, ip)
+VALUES (
+    sqlc.arg(id)::uuid,
+    sqlc.arg(business_id)::uuid,
+    sqlc.arg(actor_user_id)::uuid,
+    sqlc.arg(action)::text,
+    sqlc.arg(entity_type)::text,
+    sqlc.arg(entity_id)::uuid,
+    sqlc.arg(metadata)::text::jsonb,
+    NULLIF(sqlc.arg(ip)::text, '')::inet
+);
+
+-- name: AdminGetBusinessForUpdate :one
+SELECT id, name, slug, plan, status, phone_e164, whatsapp_e164
+FROM businesses
+WHERE id = sqlc.arg(id)::uuid
+  AND deleted_at IS NULL
+FOR UPDATE;
+
+-- name: AdminUpdateBusiness :exec
+UPDATE businesses
+SET plan = sqlc.arg(plan)::text,
+    status = sqlc.arg(status)::text,
+    phone_e164 = sqlc.narg(phone)::text,
+    whatsapp_e164 = sqlc.narg(whatsapp)::text,
+    updated_at = sqlc.arg(updated_at)::timestamptz
+WHERE id = sqlc.arg(id)::uuid
+  AND deleted_at IS NULL;
+
+-- name: AdminRevokeBusinessSessions :exec
+UPDATE user_sessions
+SET revoked_at = sqlc.arg(revoked_at)::timestamptz
+WHERE revoked_at IS NULL
+  AND user_id IN (SELECT id FROM users WHERE business_id = sqlc.arg(business_id)::uuid);

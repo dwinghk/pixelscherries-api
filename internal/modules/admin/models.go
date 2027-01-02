@@ -27,7 +27,29 @@ var KnownActions = []string{
 var (
 	ErrForbidden        = errors.New("admin: forbidden")
 	ErrBusinessNotFound = errors.New("admin: business not found")
+	ErrValidation       = errors.New("admin: validation error")
+	ErrConflict         = errors.New("admin: conflict")
 )
+
+type CreateBusinessInput struct {
+	Name          string `json:"name"`
+	Slug          string `json:"slug"`
+	Timezone      string `json:"timezone"`
+	Currency      string `json:"currency"`
+	Plan          string `json:"plan"`
+	Phone         string `json:"phone"`
+	Whatsapp      string `json:"whatsapp"`
+	OwnerName     string `json:"owner_name"`
+	OwnerEmail    string `json:"owner_email"`
+	OwnerPassword string `json:"owner_password"`
+}
+
+type UpdateBusinessInput struct {
+	Plan     *string `json:"plan"`
+	Status   *string `json:"status"`
+	Phone    *string `json:"phone"`
+	Whatsapp *string `json:"whatsapp"`
+}
 
 type OverviewCounts struct {
 	ActiveBusinesses    int64 `json:"active_businesses"`
