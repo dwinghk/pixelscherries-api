@@ -153,6 +153,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			httpserver.WriteError(w, r, http.StatusUnauthorized, "invalid_credentials", "Email or password is incorrect.")
 		case errors.Is(err, ErrAccountDisabled):
 			httpserver.WriteError(w, r, http.StatusForbidden, "account_disabled", "This account is disabled.")
+		case errors.Is(err, ErrBusinessUnavailable):
+			httpserver.WriteError(w, r, http.StatusForbidden, "business_unavailable", "This business is unavailable.")
 		default:
 			h.writeInternalError(w, r, "login", err)
 		}
@@ -177,6 +179,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, ErrInvalidRefreshToken),
 			errors.Is(err, ErrAccountDisabled),
+			errors.Is(err, ErrBusinessUnavailable),
 			errors.Is(err, ErrUserNotFound):
 			httpserver.WriteError(w, r, http.StatusUnauthorized, "invalid_refresh_token", "Invalid or expired session.")
 		default:
@@ -216,7 +219,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.svc.Me(r.Context(), principal.UserID)
 	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
+		if errors.Is(err, ErrUserNotFound) || errors.Is(err, ErrBusinessUnavailable) {
 			httpserver.WriteError(w, r, http.StatusUnauthorized, "unauthorized", "Authentication required.")
 			return
 		}

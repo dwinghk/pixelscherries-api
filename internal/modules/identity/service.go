@@ -79,6 +79,9 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 	if user.Status != UserStatusActive {
 		return AuthResult{}, ErrAccountDisabled
 	}
+	if user.Role != authn.RoleSuperAdmin && !user.BusinessActive {
+		return AuthResult{}, ErrBusinessUnavailable
+	}
 
 	now := s.clk.Now()
 	refresh, err := authn.NewRefreshToken()
@@ -169,6 +172,13 @@ func (s *Service) Refresh(ctx context.Context, rawRefreshToken, userAgent, ip st
 			authErr = ErrInvalidRefreshToken
 			return nil
 		}
+		if foundUser.Role != authn.RoleSuperAdmin && !foundUser.BusinessActive {
+			if err := tx.RevokeSession(ctx, session.ID, now); err != nil {
+				return err
+			}
+			authErr = ErrBusinessUnavailable
+			return nil
+		}
 
 		nextRefresh, err = authn.NewRefreshToken()
 		if err != nil {
@@ -236,6 +246,9 @@ func (s *Service) Me(ctx context.Context, userID uuid.UUID) (User, error) {
 	}
 	if user.Status != UserStatusActive {
 		return User{}, ErrUserNotFound
+	}
+	if user.Role != authn.RoleSuperAdmin && !user.BusinessActive {
+		return User{}, ErrBusinessUnavailable
 	}
 	return user, nil
 }

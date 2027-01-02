@@ -367,6 +367,82 @@ func TestLogoutFailureKeepsCookieAndReturnsServerError(t *testing.T) {
 	}
 }
 
+func TestSuspendedBusinessBlocksShopSessions(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New: %v", err)
+	}
+	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	base := server.URL
+	ctx := context.Background()
+
+	loginResp, loginPayload := doRequest(t, client, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("admin@serenity.hk", "password"), jsonHeaders())
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("setup login status = %d, want 200 (body %s)", loginResp.StatusCode, loginPayload)
+	}
+	login := decodeAuth(t, loginPayload)
+
+	if _, err := db.Pool.Exec(ctx,
+		`UPDATE businesses SET status = 'suspended' WHERE slug = 'serenity-massage'`,
+	); err != nil {
+		t.Fatalf("suspend business: %v", err)
+	}
+
+	anonymousClient := &http.Client{Timeout: 5 * time.Second}
+	blockedResp, blockedBody := doRequest(t, anonymousClient, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("admin@serenity.hk", "password"), jsonHeaders())
+	if blockedResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("suspended-shop login status = %d, want 403 (body %s)", blockedResp.StatusCode, blockedBody)
+	}
+	if envelope := decodeErrorEnvelope(t, blockedBody); envelope.Error.Code != "business_unavailable" {
+		t.Errorf("suspended-shop login code = %q, want business_unavailable", envelope.Error.Code)
+	}
+
+	refreshResp, refreshBody := doRequest(t, client, http.MethodPost, base+"/api/v1/auth/refresh", nil, nil)
+	if refreshResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("suspended-shop refresh status = %d, want 401 (body %s)", refreshResp.StatusCode, refreshBody)
+	}
+	if envelope := decodeErrorEnvelope(t, refreshBody); envelope.Error.Code != "invalid_refresh_token" {
+		t.Errorf("suspended-shop refresh code = %q, want invalid_refresh_token", envelope.Error.Code)
+	}
+	var revokedSessions int
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT count(*) FROM user_sessions s
+		 JOIN users u ON u.id = s.user_id
+		 WHERE u.email = 'admin@serenity.hk'::citext AND s.revoked_at IS NOT NULL`,
+	).Scan(&revokedSessions); err != nil {
+		t.Fatalf("count revoked sessions: %v", err)
+	}
+	if revokedSessions == 0 {
+		t.Error("suspension refresh rejection did not revoke the session")
+	}
+
+	meResp, meBody := doRequest(t, anonymousClient, http.MethodGet, base+"/api/v1/me", nil,
+		map[string]string{"Authorization": "Bearer " + login.AccessToken})
+	if meResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("suspended-shop /me status = %d, want 401 (body %s)", meResp.StatusCode, meBody)
+	}
+
+	superResp, superBody := doRequest(t, anonymousClient, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("super@platform.hk", "password"), jsonHeaders())
+	if superResp.StatusCode != http.StatusOK {
+		t.Fatalf("super-admin login while suspended status = %d, want 200 (body %s)", superResp.StatusCode, superBody)
+	}
+
+	if _, err := db.Pool.Exec(ctx,
+		`UPDATE businesses SET status = 'active' WHERE slug = 'serenity-massage'`,
+	); err != nil {
+		t.Fatalf("reactivate business: %v", err)
+	}
+	reactivatedResp, reactivatedBody := doRequest(t, anonymousClient, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("admin@serenity.hk", "password"), jsonHeaders())
+	if reactivatedResp.StatusCode != http.StatusOK {
+		t.Fatalf("reactivated-shop login status = %d, want 200 (body %s)", reactivatedResp.StatusCode, reactivatedBody)
+	}
+}
+
 func TestLoginRolesAndSecrets(t *testing.T) {
 	server, _, logBuffer := newTestServer(t, nil)
 	client := &http.Client{Timeout: 5 * time.Second}
