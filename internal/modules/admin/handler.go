@@ -21,8 +21,10 @@ import (
 const (
 	defaultPerPage = 20
 	maxPerPage     = 100
-	maxSearchLen   = 100
-	maxBodyBytes   = 1 << 20
+	// maxPage keeps (page-1)*per_page within the int32 offsets accepted by sqlc.
+	maxPage      = (1<<31-1)/maxPerPage + 1
+	maxSearchLen = 100
+	maxBodyBytes = 1 << 20
 )
 
 type Handler struct {
@@ -42,7 +44,7 @@ func parsePagination(r *http.Request) (int, int, bool) {
 	perPage := defaultPerPage
 	if raw := r.URL.Query().Get("page"); raw != "" {
 		value, err := strconv.Atoi(raw)
-		if err != nil || value < 1 {
+		if err != nil || value < 1 || value > maxPage {
 			return 0, 0, false
 		}
 		page = value

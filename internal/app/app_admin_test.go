@@ -330,7 +330,7 @@ func TestAdminOverviewAndBusinessReads(t *testing.T) {
 		t.Errorf("active filter total = %d, want 1 (deleted shop excluded)", result.Data.Total)
 	}
 
-	for _, query := range []string{"status=unknown", "page=0", "per_page=101", "q=" + strings.Repeat("x", 101)} {
+	for _, query := range []string{"status=unknown", "page=0", "page=107374184", "per_page=101", "q=" + strings.Repeat("x", 101)} {
 		response, body := adminGet(t, base, "/api/v1/admin/businesses?"+query, ceo.AccessToken)
 		if response.StatusCode != http.StatusBadRequest {
 			t.Fatalf("bad list query %q: status %d, want 400 (body %s)", query, response.StatusCode, body)
@@ -487,6 +487,7 @@ func TestAdminAuditListFiltersAndPagination(t *testing.T) {
 		"business_id=nope",
 		"from=not-a-date",
 		"page=0",
+		"page=107374184",
 		"per_page=101",
 		"from=" + from + "&to=" + url.QueryEscape(now.Add(-4*time.Hour).Format(time.RFC3339)),
 	} {
@@ -525,6 +526,53 @@ func TestAdminActorRecheckOnStaleToken(t *testing.T) {
 		if envelope := decodeErrorEnvelope(t, body); envelope.Error.Code != "forbidden" {
 			t.Errorf("%s stale code = %q, want forbidden", path, envelope.Error.Code)
 		}
+	}
+}
+
+func TestAdminDemotedActorLosesAccess(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+	super := adminLogin(t, base, "super@platform.hk")
+	targetID := createAdminBusinessThroughAPI(t, base, super.AccessToken,
+		"demotion-target", "demotion-target-owner@example.com", "correct-horse-battery")
+	if _, err := db.Pool.Exec(context.Background(),
+		`UPDATE users SET role = 'shop_admin', business_id = $1::uuid WHERE email = 'super@platform.hk'::citext`,
+		targetID,
+	); err != nil {
+		t.Fatalf("demote super admin: %v", err)
+	}
+	businessesBefore := countRows(t, db.Pool, `SELECT count(*) FROM businesses`)
+	auditBefore := countRows(t, db.Pool, `SELECT count(*) FROM audit_logs`)
+	businessPath := "/api/v1/admin/businesses/" + targetID
+	createPayload := validCreateBusinessPayload("demotion-create", "demotion-create-owner@example.com")
+	requests := []struct {
+		name    string
+		method  string
+		path    string
+		payload any
+	}{
+		{"overview", http.MethodGet, "/api/v1/admin/overview", nil},
+		{"list", http.MethodGet, "/api/v1/admin/businesses", nil},
+		{"detail", http.MethodGet, businessPath, nil},
+		{"create", http.MethodPost, "/api/v1/admin/businesses", createPayload},
+		{"update", http.MethodPatch, businessPath, map[string]any{"plan": "growth"}},
+		{"delete", http.MethodDelete, businessPath, map[string]any{"confirm_name": "New Shop demotion-target"}},
+		{"audit", http.MethodGet, "/api/v1/admin/audit-logs", nil},
+	}
+	for _, request := range requests {
+		response, body := adminJSON(t, base, request.method, request.path, super.AccessToken, request.payload)
+		if response.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s with demoted super token: status %d, want 403 (body %s)", request.name, response.StatusCode, body)
+		}
+		if envelope := decodeErrorEnvelope(t, body); envelope.Error.Code != "forbidden" {
+			t.Errorf("%s demoted code = %q, want forbidden", request.name, envelope.Error.Code)
+		}
+	}
+	if after := countRows(t, db.Pool, `SELECT count(*) FROM businesses`); after != businessesBefore {
+		t.Errorf("businesses after demoted requests = %d, want %d", after, businessesBefore)
+	}
+	if after := countRows(t, db.Pool, `SELECT count(*) FROM audit_logs`); after != auditBefore {
+		t.Errorf("audit rows after demoted requests = %d, want %d", after, auditBefore)
 	}
 }
 
