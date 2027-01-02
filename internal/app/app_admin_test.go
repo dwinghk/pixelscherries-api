@@ -767,6 +767,18 @@ func TestAdminUpdateContactsPlanStatusAndSuspension(t *testing.T) {
 	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), `"status":"active"`) {
 		t.Fatalf("reactivate patch status=%d body=%s", response.StatusCode, body)
 	}
+	var missingIdentity int64
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM audit_logs
+		 WHERE business_id = $1::uuid
+		 AND (metadata->>'business_name' IS NULL OR metadata->>'slug' IS NULL)`,
+		businessID,
+	).Scan(&missingIdentity); err != nil {
+		t.Fatalf("read audit identity snapshot: %v", err)
+	}
+	if missingIdentity != 0 {
+		t.Errorf("audit entries without a business identity snapshot = %d, want 0", missingIdentity)
+	}
 	loginWithPassword(t, base, "update-owner@example.com", "correct-horse-battery")
 }
 

@@ -341,6 +341,10 @@ func (s *Service) UpdateBusiness(ctx context.Context, actorID, businessID uuid.U
 			}
 		}
 		appendAction := func(action string, metadata map[string]any) error {
+			// Snapshot the company identity so retained audit rows stay readable
+			// after the company is deleted and audit_logs.business_id becomes NULL.
+			metadata["business_name"] = current.Name
+			metadata["slug"] = current.Slug
 			body, err := json.Marshal(metadata)
 			if err != nil {
 				return err
