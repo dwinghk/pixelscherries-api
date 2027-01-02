@@ -180,7 +180,7 @@ Environment variables only; `internal/config` validates and fails fast (aggregat
 
 ### Manual baseline recovery (empty database only)
 
-The normal and preferred path is `make migrate` locally, or the API image's `/app/migrate up` on startup. If the API image cannot run migrations and the target database is completely empty, [scripts/create_tables.sql](scripts/create_tables.sql) creates the template baseline as migrations 1 and 2 and records goose versions 0, 1 and 2, so a later `migrate up` is a no-op. This manual baseline intentionally does **not** include migrations 3 and 4; the next API deploy applies them.
+The normal and preferred path is `make migrate` locally, or the API image's `/app/migrate up` on startup. If the API image cannot run migrations and the target database is completely empty, [scripts/create_tables.sql](scripts/create_tables.sql) creates the template baseline as migrations 1 and 2 and records goose versions 0, 1 and 2, so a later `migrate up` does not reapply the baseline. This manual baseline intentionally does **not** include migrations 3 and 4; the next API deploy applies them.
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/create_tables.sql

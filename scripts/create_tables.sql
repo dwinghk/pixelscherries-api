@@ -9,7 +9,8 @@
 --   * Run it as the same role used in DATABASE_URL (for example `pixels`),
 --     or grant that role ownership/privileges afterwards.
 --   * Run it against the same database as DATABASE_URL.
---   * It records goose versions 0, 1 and 2, so a later `migrate up` is a no-op.
+--   * It records goose versions 0, 1 and 2 so a later `migrate up` does not
+--     reapply the baseline; it applies any newer migrations (for example 3/4).
 --   * If tables already exist, the transaction fails. Do not work around that;
 --     inspect the existing schema and goose_db_version instead.
 --   * The role needs USAGE and CREATE on schema public. It also needs CREATE
