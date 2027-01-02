@@ -207,6 +207,17 @@ func (q *Queries) AdminCreateShopAdmin(ctx context.Context, arg AdminCreateShopA
 	return err
 }
 
+const adminDeleteBusiness = `-- name: AdminDeleteBusiness :exec
+DELETE FROM businesses
+WHERE id = $1::uuid
+  AND deleted_at IS NULL
+`
+
+func (q *Queries) AdminDeleteBusiness(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, adminDeleteBusiness, id)
+	return err
+}
+
 const adminGetBusiness = `-- name: AdminGetBusiness :one
 SELECT
     b.id,

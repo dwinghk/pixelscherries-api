@@ -293,6 +293,13 @@ func (r *Repository) RevokeBusinessSessions(ctx context.Context, businessID uuid
 	return nil
 }
 
+func (r *Repository) DeleteBusiness(ctx context.Context, id uuid.UUID) error {
+	if err := r.queries.AdminDeleteBusiness(ctx, id); err != nil {
+		return fmt.Errorf("admin: delete business: %w", err)
+	}
+	return nil
+}
+
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"

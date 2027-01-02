@@ -133,6 +133,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 			r.Post("/businesses", adminHandler.CreateBusiness)
 			r.Get("/businesses/{businessID}", adminHandler.GetBusiness)
 			r.Patch("/businesses/{businessID}", adminHandler.UpdateBusiness)
+			r.Delete("/businesses/{businessID}", adminHandler.DeleteBusiness)
 			r.Get("/audit-logs", adminHandler.ListAuditLogs)
 		})
 	})

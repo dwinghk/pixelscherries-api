@@ -51,6 +51,10 @@ type UpdateBusinessInput struct {
 	Whatsapp *string `json:"whatsapp"`
 }
 
+type DeleteBusinessInput struct {
+	ConfirmName string `json:"confirm_name"`
+}
+
 type OverviewCounts struct {
 	ActiveBusinesses    int64 `json:"active_businesses"`
 	SuspendedBusinesses int64 `json:"suspended_businesses"`

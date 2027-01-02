@@ -860,3 +860,187 @@ func TestAdminAuditInsertFailureRollsBack(t *testing.T) {
 		t.Errorf("plan after failed audit update = %q, want starter", plan)
 	}
 }
+
+func seedDeletableTenant(t *testing.T, db *pgxpool.Pool, businessID uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	insertAdminTenantRows(t, db, businessID, "delete")
+	var staffID, serviceID, ownerID uuid.UUID
+	if err := db.QueryRow(ctx, `SELECT id FROM staff WHERE business_id = $1::uuid LIMIT 1`, businessID.String()).Scan(&staffID); err != nil {
+		t.Fatalf("select tenant staff: %v", err)
+	}
+	if err := db.QueryRow(ctx, `SELECT id FROM services WHERE business_id = $1::uuid LIMIT 1`, businessID.String()).Scan(&serviceID); err != nil {
+		t.Fatalf("select tenant service: %v", err)
+	}
+	if err := db.QueryRow(ctx, `SELECT id FROM users WHERE business_id = $1::uuid AND role = 'shop_admin' ORDER BY created_at LIMIT 1`, businessID.String()).Scan(&ownerID); err != nil {
+		t.Fatalf("select tenant owner: %v", err)
+	}
+	if _, err := db.Exec(ctx,
+		`INSERT INTO staff_services (business_id, staff_id, service_id) VALUES ($1::uuid, $2::uuid, $3::uuid)`,
+		businessID.String(), staffID.String(), serviceID.String(),
+	); err != nil {
+		t.Fatalf("insert tenant staff_services: %v", err)
+	}
+	if _, err := db.Exec(ctx,
+		`INSERT INTO staff_working_hours (id, business_id, staff_id, weekday, start_time, end_time)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 1, '09:00', '17:00')`,
+		uuid.NewString(), businessID.String(), staffID.String(),
+	); err != nil {
+		t.Fatalf("insert tenant working hours: %v", err)
+	}
+	if _, err := db.Exec(ctx,
+		`INSERT INTO user_sessions (id, user_id, refresh_token_hash, expires_at)
+		 VALUES ($1::uuid, $2::uuid, $3, now() + interval '1 day')`,
+		uuid.NewString(), ownerID.String(), []byte("delete-session-"+uuid.NewString()),
+	); err != nil {
+		t.Fatalf("insert tenant session: %v", err)
+	}
+}
+
+func TestAdminPermanentDeleteCascadeAndConfirmation(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+	super := adminLogin(t, base, "super@platform.hk")
+	shop := adminLogin(t, base, "admin@serenity.hk")
+	staff := adminLogin(t, base, "staff@serenity.hk")
+	businessID := createAdminBusinessThroughAPI(t, base, super.AccessToken,
+		"delete-shop", "delete-owner@example.com", "correct-horse-battery")
+	seedDeletableTenant(t, db.Pool, uuid.MustParse(businessID))
+	path := "/api/v1/admin/businesses/" + businessID
+	confirm := map[string]any{"confirm_name": "New Shop delete-shop"}
+
+	for name, token := range map[string]string{"anonymous": "", "shop": shop.AccessToken, "staff": staff.AccessToken} {
+		response, body := adminJSON(t, base, http.MethodDelete, path, token, confirm)
+		if response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s delete status = %d (body %s)", name, response.StatusCode, body)
+		}
+	}
+	for _, invalid := range []map[string]any{
+		{},
+		{"confirm_name": "wrong"},
+		{"confirm_name": "New Shop delete-shop", "extra": true},
+	} {
+		response, body := adminJSON(t, base, http.MethodDelete, path, super.AccessToken, invalid)
+		if response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid delete %v: status %d, want 400 (body %s)", invalid, response.StatusCode, body)
+		}
+	}
+	if countRows(t, db.Pool, `SELECT count(*) FROM businesses WHERE id = $1::uuid`, businessID) != 1 {
+		t.Fatal("business was deleted by a failed confirmation")
+	}
+
+	var ownerUserID uuid.UUID
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT id FROM users WHERE business_id = $1::uuid LIMIT 1`, businessID,
+	).Scan(&ownerUserID); err != nil {
+		t.Fatalf("select a tenant user: %v", err)
+	}
+	response, body := adminJSON(t, base, http.MethodDelete, path, super.AccessToken, confirm)
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want 204 (body %s)", response.StatusCode, body)
+	}
+	for _, query := range []string{
+		`SELECT count(*) FROM businesses WHERE id = $1::uuid`,
+		`SELECT count(*) FROM users WHERE business_id = $1::uuid`,
+		`SELECT count(*) FROM staff WHERE business_id = $1::uuid`,
+		`SELECT count(*) FROM services WHERE business_id = $1::uuid`,
+		`SELECT count(*) FROM clients WHERE business_id = $1::uuid`,
+		`SELECT count(*) FROM staff_services WHERE business_id = $1::uuid`,
+		`SELECT count(*) FROM staff_working_hours WHERE business_id = $1::uuid`,
+	} {
+		if count := countRows(t, db.Pool, query, businessID); count != 0 {
+			t.Errorf("tenant rows remain for query %q: count=%d", query, count)
+		}
+	}
+	if countRows(t, db.Pool, `SELECT count(*) FROM user_sessions WHERE user_id = $1::uuid`, ownerUserID.String()) != 0 {
+		t.Error("tenant sessions remain after delete")
+	}
+	if countRows(t, db.Pool, `SELECT count(*) FROM businesses WHERE slug = 'serenity-massage'`) != 1 {
+		t.Error("unrelated seed business was affected by delete")
+	}
+	var businessRef *string
+	var metadataName string
+	if err := db.Pool.QueryRow(context.Background(),
+		`SELECT business_id::text, metadata->>'business_name'
+		 FROM audit_logs WHERE entity_id = $1::uuid AND action = 'business.deleted'`,
+		businessID,
+	).Scan(&businessRef, &metadataName); err != nil {
+		t.Fatalf("read delete audit row: %v", err)
+	}
+	if businessRef != nil || metadataName != "New Shop delete-shop" {
+		t.Errorf("delete audit business_id=%v metadata_name=%q, want null/New Shop delete-shop", businessRef, metadataName)
+	}
+	blockedResp, blockedBody := doRequest(t, &http.Client{Timeout: 5 * time.Second}, http.MethodPost, base+"/api/v1/auth/login",
+		loginBody("delete-owner@example.com", "correct-horse-battery"), jsonHeaders())
+	if blockedResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("deleted owner login status = %d, want 401 (body %s)", blockedResp.StatusCode, blockedBody)
+	}
+	response, body = adminJSON(t, base, http.MethodDelete, path, super.AccessToken, confirm)
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("repeated delete status = %d, want 404 (body %s)", response.StatusCode, body)
+	}
+	for _, missingID := range []string{uuid.NewString(), "not-a-uuid"} {
+		response, body = adminJSON(t, base, http.MethodDelete, "/api/v1/admin/businesses/"+missingID, super.AccessToken, confirm)
+		if response.StatusCode != http.StatusNotFound {
+			t.Fatalf("missing delete id=%q status = %d, want 404 (body %s)", missingID, response.StatusCode, body)
+		}
+	}
+}
+
+func TestAdminDeleteRequiresCurrentSuperAdmin(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+	super := adminLogin(t, base, "super@platform.hk")
+	businessID := createAdminBusinessThroughAPI(t, base, super.AccessToken,
+		"stale-delete", "stale-delete@example.com", "correct-horse-battery")
+	if _, err := db.Pool.Exec(context.Background(),
+		`UPDATE users SET status = 'disabled' WHERE email = 'super@platform.hk'::citext`,
+	); err != nil {
+		t.Fatalf("disable super admin: %v", err)
+	}
+	response, body := adminJSON(t, base, http.MethodDelete, "/api/v1/admin/businesses/"+businessID,
+		super.AccessToken, map[string]any{"confirm_name": "New Shop stale-delete"})
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("stale super delete status = %d, want 403 (body %s)", response.StatusCode, body)
+	}
+	if countRows(t, db.Pool, `SELECT count(*) FROM businesses WHERE id = $1::uuid`, businessID) != 1 {
+		t.Error("stale super admin deleted the business")
+	}
+}
+
+func TestAdminDeleteAuditFailureRollsBack(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	base := server.URL
+	super := adminLogin(t, base, "super@platform.hk")
+	businessID := createAdminBusinessThroughAPI(t, base, super.AccessToken,
+		"delete-rollback", "delete-rollback@example.com", "correct-horse-battery")
+	seedDeletableTenant(t, db.Pool, uuid.MustParse(businessID))
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `
+		CREATE OR REPLACE FUNCTION test_fail_delete_audit() RETURNS trigger AS $$
+		BEGIN RAISE EXCEPTION 'forced delete audit failure'; END
+		$$ LANGUAGE plpgsql;
+		CREATE TRIGGER test_fail_delete_audit BEFORE INSERT ON audit_logs
+		FOR EACH ROW EXECUTE FUNCTION test_fail_delete_audit();
+	`); err != nil {
+		t.Fatalf("install delete audit failure trigger: %v", err)
+	}
+	defer func() {
+		_, _ = db.Pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS test_fail_delete_audit ON audit_logs; DROP FUNCTION IF EXISTS test_fail_delete_audit();`)
+	}()
+	response, body := adminJSON(t, base, http.MethodDelete, "/api/v1/admin/businesses/"+businessID,
+		super.AccessToken, map[string]any{"confirm_name": "New Shop delete-rollback"})
+	if response.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("delete with failing audit status = %d, want 500 (body %s)", response.StatusCode, body)
+	}
+	for _, query := range []string{
+		`SELECT count(*) FROM businesses WHERE id = $1::uuid`,
+		`SELECT count(*) FROM users WHERE business_id = $1::uuid`,
+		`SELECT count(*) FROM staff WHERE business_id = $1::uuid`,
+		`SELECT count(*) FROM staff_services WHERE business_id = $1::uuid`,
+	} {
+		if countRows(t, db.Pool, query, businessID) == 0 {
+			t.Errorf("delete rollback left query empty: %s", query)
+		}
+	}
+}

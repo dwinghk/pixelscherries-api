@@ -209,3 +209,8 @@ UPDATE user_sessions
 SET revoked_at = sqlc.arg(revoked_at)::timestamptz
 WHERE revoked_at IS NULL
   AND user_id IN (SELECT id FROM users WHERE business_id = sqlc.arg(business_id)::uuid);
+
+-- name: AdminDeleteBusiness :exec
+DELETE FROM businesses
+WHERE id = sqlc.arg(id)::uuid
+  AND deleted_at IS NULL;

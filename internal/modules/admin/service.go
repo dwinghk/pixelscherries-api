@@ -382,3 +382,39 @@ func (s *Service) UpdateBusiness(ctx context.Context, actorID, businessID uuid.U
 	}
 	return detail, nil
 }
+
+func (s *Service) DeleteBusiness(ctx context.Context, actorID, businessID uuid.UUID, confirmName, ip string) error {
+	if err := s.authorize(ctx, actorID); err != nil {
+		return err
+	}
+	return s.repo.WithinTx(ctx, func(tx *Repository) error {
+		current, err := tx.GetBusinessForUpdate(ctx, businessID)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(confirmName) != current.Name {
+			return ErrValidation
+		}
+		metadata, err := json.Marshal(map[string]any{
+			"business_name": current.Name,
+			"slug":          current.Slug,
+			"plan":          current.Plan,
+			"status":        current.Status,
+		})
+		if err != nil {
+			return err
+		}
+		auditID, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		if err := tx.AppendAudit(ctx, AuditWrite{
+			ID: auditID, BusinessID: businessID, ActorUserID: actorID,
+			Action: ActionDeleted, EntityType: "business", EntityID: businessID,
+			Metadata: string(metadata), IP: ip,
+		}); err != nil {
+			return err
+		}
+		return tx.DeleteBusiness(ctx, businessID)
+	})
+}

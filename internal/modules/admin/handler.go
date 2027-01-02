@@ -217,6 +217,28 @@ func (h *Handler) UpdateBusiness(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteData(w, http.StatusOK, business)
 }
 
+func (h *Handler) DeleteBusiness(w http.ResponseWriter, r *http.Request) {
+	actorID, ok := h.actor(w, r)
+	if !ok {
+		return
+	}
+	businessID, err := uuid.Parse(chi.URLParam(r, "businessID"))
+	if err != nil {
+		httpserver.WriteError(w, r, http.StatusNotFound, "not_found", "Business not found.")
+		return
+	}
+	var input DeleteBusinessInput
+	if err := h.decodeJSON(w, r, &input); err != nil {
+		h.writeDecodeError(w, r, err)
+		return
+	}
+	if err := h.svc.DeleteBusiness(r.Context(), actorID, businessID, input.ConfirmName, remoteIP(r.RemoteAddr)); err != nil {
+		h.writeError(w, r, "admin delete business", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func parseOptionalTime(raw string) (*time.Time, bool) {
 	if raw == "" {
 		return nil, true
