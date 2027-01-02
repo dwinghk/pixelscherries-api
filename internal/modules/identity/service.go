@@ -63,6 +63,12 @@ func newSessionID() (uuid.UUID, error) {
 }
 
 func (s *Service) Login(ctx context.Context, email, password, userAgent, ip string) (AuthResult, error) {
+	return s.LoginForRole(ctx, email, password, "", userAgent, ip)
+}
+
+// LoginForRole optionally restricts the account to the role of the login page
+// used by the client. An empty requiredRole preserves unrestricted login.
+func (s *Service) LoginForRole(ctx context.Context, email, password string, requiredRole authn.Role, userAgent, ip string) (AuthResult, error) {
 	normalized := strings.ToLower(strings.TrimSpace(email))
 
 	user, err := s.repo.FindUserByEmail(ctx, normalized)
@@ -81,6 +87,9 @@ func (s *Service) Login(ctx context.Context, email, password, userAgent, ip stri
 	}
 	if user.Role != authn.RoleSuperAdmin && !user.BusinessActive {
 		return AuthResult{}, ErrBusinessUnavailable
+	}
+	if requiredRole != "" && user.Role != requiredRole {
+		return AuthResult{}, ErrWrongLoginRole
 	}
 
 	now := s.clk.Now()

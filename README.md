@@ -46,14 +46,14 @@ Base path `/api/v1`. Requests/responses are JSON with snake_case fields. Success
 |---|---|---|---|
 | `GET /healthz` | none | — | `200 {"status":"ok"}` |
 | `GET /readyz` | none | — | `200 {"status":"ok"}` or `503 {"status":"unavailable"}` |
-| `POST /api/v1/auth/login` | none, rate-limited | `{"email","password"}` | `200 {"data":{"access_token","token_type":"Bearer","expires_in":<seconds>,"user":{...}}}` + refresh cookie |
+| `POST /api/v1/auth/login` | none, rate-limited | `{"email","password","role"}` (`role` optional: `super_admin\|shop_admin\|staff`) | `200 {"data":{"access_token","token_type":"Bearer","expires_in":<seconds>,"user":{...}}}` + refresh cookie |
 | `POST /api/v1/auth/refresh` | refresh cookie | empty | same shape as login + rotated cookie |
 | `POST /api/v1/auth/logout` | refresh cookie (optional) | empty | `204`, cookie cleared |
 | `GET /api/v1/me` | `Authorization: Bearer <access token>` | — | `200 {"data":{"user":{...}}}` |
 
 User object: `id`, `name`, `email`, `role`, `status`, `business_id` (nullable), `business_name` (nullable), `staff_id` (nullable); never `password_hash`.
 
-Error codes: `validation_error` 400, `unauthorized` 401, `invalid_credentials` 401, `invalid_refresh_token` 401, `account_disabled` 403, `business_unavailable` 403, `forbidden` 403, `not_found` 404, `method_not_allowed` 405, `conflict` 409, `rate_limited` 429 (+ `Retry-After`), `payload_too_large` 413, `internal_error` 500.
+Error codes: `validation_error` 400, `unauthorized` 401, `invalid_credentials` 401, `invalid_refresh_token` 401, `account_disabled` 403, `business_unavailable` 403, `wrong_login_role` 403, `forbidden` 403, `not_found` 404, `method_not_allowed` 405, `conflict` 409, `rate_limited` 429 (+ `Retry-After`), `payload_too_large` 413, `internal_error` 500.
 
 ### Platform admin API
 
@@ -79,6 +79,7 @@ Auth mechanics:
 - Access token: HS256 JWT, issuer `bookingsys-api`, 15m default TTL, claims `sub`, `role`, `business_id`, `jti`, `iat`, `exp`. Send it as `Authorization: Bearer …`.
 - Refresh token: 32 random bytes, only its SHA-256 hash is stored in `user_sessions`; 30-day default TTL. It is returned only in the cookie `refresh_token` (`Path=/api/v1/auth`, `HttpOnly`, `SameSite=Lax`, `Secure` from config, MaxAge = refresh TTL). Every refresh rotates it; the old token is rejected. Logout revokes the presented session.
 - Business availability: login, refresh and `/me` reject users of a suspended/soft-deleted business. Login returns `403 business_unavailable`; refresh revokes the session and returns the generic 401; `/me` returns 401. Super admins (no business) are unaffected.
+- Optional login portals: when `role` is sent, a valid account must match it or login returns `403 wrong_login_role` without creating a session. Omitting `role` keeps the existing unrestricted login contract for API clients and bootstrap/seed tooling. The frontend uses this to offer separate Super Admin (`super_admin`), Company Admin (`shop_admin`) and Company Staff (`staff`) login pages.
 - Logout is only reported as successful after revocation succeeds. If `user_sessions` revocation fails, the API returns `500 internal_error` and does not clear the refresh cookie; the SPA keeps the session and can retry. Clearing the cookie without revoking would leave a copied token usable while the UI claimed the user had signed out.
 - CSRF/origin protection: unsafe methods (`POST`, `PUT`, `PATCH`, `DELETE`) are rejected with `403 forbidden` when a browser `Origin` is present and not exactly in `CORS_ALLOWED_ORIGINS`, or when `Sec-Fetch-Site: cross-site` is present without an allowed Origin. Requests without either browser header (for example curl or server-to-server) are allowed. The `SameSite=Lax` refresh cookie remains an independent layer. Keep the frontend and API on the same site so credentialed refresh requests send the cookie.
 - Auth JSON responses, including logout's `204`, send `Cache-Control: no-store`.

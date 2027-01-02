@@ -537,6 +537,81 @@ func TestLoginFailuresAndDisabledUser(t *testing.T) {
 	}
 }
 
+func TestLoginRolePortal(t *testing.T) {
+	server, db, _ := newTestServer(t, nil)
+	client := &http.Client{Timeout: 5 * time.Second}
+	base := server.URL
+	roleBody := func(email, password, role string) []byte {
+		payload := map[string]string{"email": email, "password": password}
+		if role != "" {
+			payload["role"] = role
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal login: %v", err)
+		}
+		return body
+	}
+	login := func(email, password, role string) (*http.Response, []byte) {
+		return doRequest(t, client, http.MethodPost, base+"/api/v1/auth/login",
+			roleBody(email, password, role), jsonHeaders())
+	}
+
+	sessionsBefore := countRows(t, db.Pool, `SELECT count(*) FROM user_sessions`)
+	for _, tc := range []struct {
+		name       string
+		email      string
+		password   string
+		role       string
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "company admin on staff page", email: "admin@serenity.hk", password: "password", role: "staff", wantStatus: http.StatusForbidden, wantCode: "wrong_login_role"},
+		{name: "company admin on super page", email: "admin@serenity.hk", password: "password", role: "super_admin", wantStatus: http.StatusForbidden, wantCode: "wrong_login_role"},
+		{name: "staff on office page", email: "staff@serenity.hk", password: "password", role: "shop_admin", wantStatus: http.StatusForbidden, wantCode: "wrong_login_role"},
+		{name: "super admin on office page", email: "super@platform.hk", password: "password", role: "shop_admin", wantStatus: http.StatusForbidden, wantCode: "wrong_login_role"},
+		{name: "wrong password still generic", email: "admin@serenity.hk", password: "wrong", role: "shop_admin", wantStatus: http.StatusUnauthorized, wantCode: "invalid_credentials"},
+		{name: "unknown role rejected", email: "admin@serenity.hk", password: "password", role: "owner", wantStatus: http.StatusBadRequest, wantCode: "validation_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, body := login(tc.email, tc.password, tc.role)
+			if response.StatusCode != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", response.StatusCode, tc.wantStatus, body)
+			}
+			if envelope := decodeErrorEnvelope(t, body); envelope.Error.Code != tc.wantCode {
+				t.Errorf("code = %q, want %q", envelope.Error.Code, tc.wantCode)
+			}
+			if len(response.Cookies()) != 0 {
+				t.Errorf("rejected login set %d cookies, want none", len(response.Cookies()))
+			}
+		})
+	}
+	if after := countRows(t, db.Pool, `SELECT count(*) FROM user_sessions`); after != sessionsBefore {
+		t.Errorf("rejected logins created %d sessions, want 0", after-sessionsBefore)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		email string
+		role  string
+	}{
+		{name: "super admin on HQ page", email: "super@platform.hk", role: "super_admin"},
+		{name: "company admin on office page", email: "admin@serenity.hk", role: "shop_admin"},
+		{name: "staff on crew page", email: "staff@serenity.hk", role: "staff"},
+		{name: "login without a portal role", email: "admin@serenity.hk", role: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, body := login(tc.email, "password", tc.role)
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200 (body %s)", response.StatusCode, body)
+			}
+			if len(response.Cookies()) != 1 {
+				t.Fatalf("login set %d cookies, want 1", len(response.Cookies()))
+			}
+		})
+	}
+}
+
 func TestLoginRateLimit(t *testing.T) {
 	server, _, _ := newTestServer(t, func(cfg *config.Config) {
 		cfg.LoginRateLimitPerMinute = 1

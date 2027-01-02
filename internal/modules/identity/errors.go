@@ -8,5 +8,6 @@ var (
 	ErrInvalidCredentials  = errors.New("identity: invalid credentials")
 	ErrAccountDisabled     = errors.New("identity: account disabled")
 	ErrBusinessUnavailable = errors.New("identity: business unavailable")
+	ErrWrongLoginRole      = errors.New("identity: wrong login role")
 	ErrInvalidRefreshToken = errors.New("identity: invalid refresh token")
 )

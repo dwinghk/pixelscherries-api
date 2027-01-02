@@ -145,8 +145,15 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, r, http.StatusBadRequest, "validation_error", "Invalid request.")
 		return
 	}
+	requiredRole := authn.Role(request.Role)
+	switch requiredRole {
+	case "", authn.RoleSuperAdmin, authn.RoleShopAdmin, authn.RoleStaff:
+	default:
+		httpserver.WriteError(w, r, http.StatusBadRequest, "validation_error", "Invalid request.")
+		return
+	}
 
-	result, err := h.svc.Login(r.Context(), email, request.Password, r.UserAgent(), remoteIP(r.RemoteAddr))
+	result, err := h.svc.LoginForRole(r.Context(), email, request.Password, requiredRole, r.UserAgent(), remoteIP(r.RemoteAddr))
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrInvalidCredentials):
@@ -155,6 +162,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			httpserver.WriteError(w, r, http.StatusForbidden, "account_disabled", "This account is disabled.")
 		case errors.Is(err, ErrBusinessUnavailable):
 			httpserver.WriteError(w, r, http.StatusForbidden, "business_unavailable", "This business is unavailable.")
+		case errors.Is(err, ErrWrongLoginRole):
+			httpserver.WriteError(w, r, http.StatusForbidden, "wrong_login_role", "This account cannot sign in from this login page.")
 		default:
 			h.writeInternalError(w, r, "login", err)
 		}
