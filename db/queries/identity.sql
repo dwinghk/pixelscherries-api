@@ -11,6 +11,7 @@ SELECT
     u.created_at,
     u.updated_at,
     b.name AS business_name,
+    COALESCE(b.status = 'active' AND b.deleted_at IS NULL, false)::boolean AS business_active,
     s.id AS staff_id
 FROM users u
 LEFT JOIN businesses b ON b.id = u.business_id
@@ -30,6 +31,7 @@ SELECT
     u.created_at,
     u.updated_at,
     b.name AS business_name,
+    COALESCE(b.status = 'active' AND b.deleted_at IS NULL, false)::boolean AS business_active,
     s.id AS staff_id
 FROM users u
 LEFT JOIN businesses b ON b.id = u.business_id

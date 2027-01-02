@@ -15,18 +15,19 @@ const (
 )
 
 type User struct {
-	ID           uuid.UUID
-	BusinessID   *uuid.UUID
-	BusinessName *string
-	StaffID      *uuid.UUID
-	Email        string
-	PasswordHash string
-	Name         string
-	Role         authn.Role
-	Status       string
-	LastLoginAt  *time.Time
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID             uuid.UUID
+	BusinessID     *uuid.UUID
+	BusinessName   *string
+	BusinessActive bool
+	StaffID        *uuid.UUID
+	Email          string
+	PasswordHash   string
+	Name           string
+	Role           authn.Role
+	Status         string
+	LastLoginAt    *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 type Session struct {

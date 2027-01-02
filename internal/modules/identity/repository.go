@@ -42,21 +42,23 @@ func mapUser(
 	email, passwordHash, name, role, status string,
 	lastLoginAt, createdAt, updatedAt pgtype.Timestamptz,
 	businessName *string,
+	businessActive bool,
 	staffID *uuid.UUID,
 ) User {
 	return User{
-		ID:           id,
-		BusinessID:   businessID,
-		BusinessName: businessName,
-		StaffID:      staffID,
-		Email:        email,
-		PasswordHash: passwordHash,
-		Name:         name,
-		Role:         authn.Role(role),
-		Status:       status,
-		LastLoginAt:  timePtr(lastLoginAt),
-		CreatedAt:    createdAt.Time,
-		UpdatedAt:    updatedAt.Time,
+		ID:             id,
+		BusinessID:     businessID,
+		BusinessName:   businessName,
+		BusinessActive: businessActive,
+		StaffID:        staffID,
+		Email:          email,
+		PasswordHash:   passwordHash,
+		Name:           name,
+		Role:           authn.Role(role),
+		Status:         status,
+		LastLoginAt:    timePtr(lastLoginAt),
+		CreatedAt:      createdAt.Time,
+		UpdatedAt:      updatedAt.Time,
 	}
 }
 
@@ -70,7 +72,7 @@ func (r *Repository) FindUserByEmail(ctx context.Context, email string) (User, e
 	}
 	return mapUser(
 		row.ID, row.BusinessID, row.Email, row.PasswordHash, row.Name, row.Role, row.Status,
-		row.LastLoginAt, row.CreatedAt, row.UpdatedAt, row.BusinessName, row.StaffID,
+		row.LastLoginAt, row.CreatedAt, row.UpdatedAt, row.BusinessName, row.BusinessActive, row.StaffID,
 	), nil
 }
 
@@ -84,7 +86,7 @@ func (r *Repository) FindUserByID(ctx context.Context, id uuid.UUID) (User, erro
 	}
 	return mapUser(
 		row.ID, row.BusinessID, row.Email, row.PasswordHash, row.Name, row.Role, row.Status,
-		row.LastLoginAt, row.CreatedAt, row.UpdatedAt, row.BusinessName, row.StaffID,
+		row.LastLoginAt, row.CreatedAt, row.UpdatedAt, row.BusinessName, row.BusinessActive, row.StaffID,
 	), nil
 }
 

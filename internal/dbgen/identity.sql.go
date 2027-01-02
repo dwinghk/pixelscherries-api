@@ -100,6 +100,7 @@ SELECT
     u.created_at,
     u.updated_at,
     b.name AS business_name,
+    COALESCE(b.status = 'active' AND b.deleted_at IS NULL, false)::boolean AS business_active,
     s.id AS staff_id
 FROM users u
 LEFT JOIN businesses b ON b.id = u.business_id
@@ -108,18 +109,19 @@ WHERE u.email = $1::citext
 `
 
 type GetUserByEmailRow struct {
-	ID           uuid.UUID
-	BusinessID   *uuid.UUID
-	Email        string
-	PasswordHash string
-	Name         string
-	Role         string
-	Status       string
-	LastLoginAt  pgtype.Timestamptz
-	CreatedAt    pgtype.Timestamptz
-	UpdatedAt    pgtype.Timestamptz
-	BusinessName *string
-	StaffID      *uuid.UUID
+	ID             uuid.UUID
+	BusinessID     *uuid.UUID
+	Email          string
+	PasswordHash   string
+	Name           string
+	Role           string
+	Status         string
+	LastLoginAt    pgtype.Timestamptz
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	BusinessName   *string
+	BusinessActive bool
+	StaffID        *uuid.UUID
 }
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error) {
@@ -137,6 +139,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.BusinessName,
+		&i.BusinessActive,
 		&i.StaffID,
 	)
 	return i, err
@@ -155,6 +158,7 @@ SELECT
     u.created_at,
     u.updated_at,
     b.name AS business_name,
+    COALESCE(b.status = 'active' AND b.deleted_at IS NULL, false)::boolean AS business_active,
     s.id AS staff_id
 FROM users u
 LEFT JOIN businesses b ON b.id = u.business_id
@@ -163,18 +167,19 @@ WHERE u.id = $1::uuid
 `
 
 type GetUserByIDRow struct {
-	ID           uuid.UUID
-	BusinessID   *uuid.UUID
-	Email        string
-	PasswordHash string
-	Name         string
-	Role         string
-	Status       string
-	LastLoginAt  pgtype.Timestamptz
-	CreatedAt    pgtype.Timestamptz
-	UpdatedAt    pgtype.Timestamptz
-	BusinessName *string
-	StaffID      *uuid.UUID
+	ID             uuid.UUID
+	BusinessID     *uuid.UUID
+	Email          string
+	PasswordHash   string
+	Name           string
+	Role           string
+	Status         string
+	LastLoginAt    pgtype.Timestamptz
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	BusinessName   *string
+	BusinessActive bool
+	StaffID        *uuid.UUID
 }
 
 func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (GetUserByIDRow, error) {
@@ -192,6 +197,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (GetUserByIDRow
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.BusinessName,
+		&i.BusinessActive,
 		&i.StaffID,
 	)
 	return i, err

@@ -11,18 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AuditLog struct {
+	ID          uuid.UUID
+	BusinessID  *uuid.UUID
+	ActorUserID *uuid.UUID
+	Action      string
+	EntityType  string
+	EntityID    *uuid.UUID
+	Metadata    []byte
+	Ip          *netip.Addr
+	CreatedAt   pgtype.Timestamptz
+}
+
 type Business struct {
-	ID        uuid.UUID
-	Name      string
-	Slug      string
-	Timezone  string
-	Currency  string
-	Plan      string
-	Status    string
-	Settings  []byte
-	CreatedAt pgtype.Timestamptz
-	UpdatedAt pgtype.Timestamptz
-	DeletedAt pgtype.Timestamptz
+	ID           uuid.UUID
+	Name         string
+	Slug         string
+	Timezone     string
+	Currency     string
+	Plan         string
+	Status       string
+	Settings     []byte
+	CreatedAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
+	DeletedAt    pgtype.Timestamptz
+	PhoneE164    *string
+	WhatsappE164 *string
 }
 
 type Client struct {

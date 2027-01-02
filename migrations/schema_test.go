@@ -110,7 +110,7 @@ func TestMigrationsApplyAndRerun(t *testing.T) {
 	rows.Close()
 	for _, name := range []string{
 		"businesses", "users", "user_sessions", "staff", "services", "clients",
-		"staff_services", "staff_working_hours",
+		"staff_services", "staff_working_hours", "audit_logs",
 	} {
 		if !tables[name] {
 			t.Errorf("table %s is missing (found %v)", name, tables)
@@ -137,6 +137,221 @@ func TestMigrationsApplyAndRerun(t *testing.T) {
 		if !extensions[name] {
 			t.Errorf("extension %s is missing (found %v)", name, extensions)
 		}
+	}
+}
+
+func TestBusinessLifecycleSchema(t *testing.T) {
+	db := testutil.NewPostgres(t)
+	ctx := context.Background()
+
+	// Company contact fields: nullable for existing rows, E.164 when present.
+	businessID := uuid.New()
+	if _, err := db.Pool.Exec(ctx,
+		`INSERT INTO businesses (id, name, slug, phone_e164, whatsapp_e164)
+		 VALUES ($1::uuid, 'Contact Shop', 'contact-shop', '+85221234567', '+85291234567')`,
+		businessID.String(),
+	); err != nil {
+		t.Fatalf("insert business with contacts: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx,
+		`INSERT INTO businesses (id, name, slug) VALUES ($1::uuid, 'No Contact', 'no-contact')`,
+		uuid.NewString(),
+	); err != nil {
+		t.Fatalf("insert business with null contacts: %v", err)
+	}
+	for _, number := range []string{"85212345678", "+0123456789", "+852ABC1234"} {
+		_, err := db.Pool.Exec(ctx,
+			`INSERT INTO businesses (id, name, slug, phone_e164) VALUES ($1::uuid, $2, $3, $4)`,
+			uuid.NewString(), "Bad Phone "+number, "bad-phone-"+uuid.NewString(), number,
+		)
+		requireState(t, err, "23514")
+	}
+
+	// A company delete removes all current tenant data and their sessions.
+	userID := insertUser(t, db.Pool, "owner-lifecycle@example.com", "shop_admin", "active", &businessID)
+	staffID := insertStaff(t, db.Pool, businessID, "Therapist")
+	serviceID := insertService(t, db.Pool, businessID, "Massage", 60, 50000)
+	clientID := uuid.New()
+	if _, err := db.Pool.Exec(ctx,
+		`INSERT INTO clients (id, business_id, phone_e164, name) VALUES ($1::uuid, $2::uuid, '+85290000001', 'Client')`,
+		clientID.String(), businessID.String(),
+	); err != nil {
+		t.Fatalf("insert client: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx,
+		`UPDATE staff SET user_id = $1::uuid WHERE id = $2::uuid`,
+		userID.String(), staffID.String(),
+	); err != nil {
+		t.Fatalf("link staff login: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx,
+		`INSERT INTO staff_services (business_id, staff_id, service_id) VALUES ($1::uuid, $2::uuid, $3::uuid)`,
+		businessID.String(), staffID.String(), serviceID.String(),
+	); err != nil {
+		t.Fatalf("insert staff service: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx,
+		`INSERT INTO staff_working_hours (id, business_id, staff_id, weekday, start_time, end_time)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 1, '09:00', '17:00')`,
+		uuid.NewString(), businessID.String(), staffID.String(),
+	); err != nil {
+		t.Fatalf("insert working hours: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx,
+		`INSERT INTO user_sessions (id, user_id, refresh_token_hash, expires_at)
+		 VALUES ($1::uuid, $2::uuid, $3, now() + interval '1 day')`,
+		uuid.NewString(), userID.String(), []byte("session-hash-"+uuid.NewString()),
+	); err != nil {
+		t.Fatalf("insert session: %v", err)
+	}
+	auditID := uuid.NewString()
+	if _, err := db.Pool.Exec(ctx,
+		`INSERT INTO audit_logs (id, business_id, actor_user_id, action, entity_type, entity_id)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'business.created', 'business', $2::uuid)`,
+		auditID, businessID.String(), userID.String(),
+	); err != nil {
+		t.Fatalf("insert audit row: %v", err)
+	}
+
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM businesses WHERE id = $1::uuid`, businessID.String()); err != nil {
+		t.Fatalf("delete business: %v", err)
+	}
+	for _, table := range []string{"users", "staff", "services", "clients", "staff_services", "staff_working_hours"} {
+		var count int
+		if err := db.Pool.QueryRow(ctx,
+			`SELECT count(*) FROM `+table+` WHERE business_id = $1::uuid`, businessID.String(),
+		).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Errorf("%s rows after business delete = %d, want 0", table, count)
+		}
+	}
+	var sessions int
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT count(*) FROM user_sessions WHERE user_id = $1::uuid`, userID.String(),
+	).Scan(&sessions); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if sessions != 0 {
+		t.Errorf("sessions after business delete = %d, want 0", sessions)
+	}
+	var auditBusinessID, auditActorID *uuid.UUID
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT business_id, actor_user_id FROM audit_logs WHERE id = $1::uuid`, auditID,
+	).Scan(&auditBusinessID, &auditActorID); err != nil {
+		t.Fatalf("read retained audit row: %v", err)
+	}
+	if auditBusinessID != nil || auditActorID != nil {
+		t.Errorf("retained audit FKs = %v/%v, want null/null", auditBusinessID, auditActorID)
+	}
+
+	// Removing a login keeps the staff profile with a null login link.
+	linkedBusiness := insertBusiness(t, db.Pool, "staff-null-login")
+	linkedUser := insertUser(t, db.Pool, "removed-login@example.com", "staff", "active", &linkedBusiness)
+	linkedStaff := insertStaff(t, db.Pool, linkedBusiness, "Kept Therapist")
+	if _, err := db.Pool.Exec(ctx,
+		`UPDATE staff SET user_id = $1::uuid WHERE id = $2::uuid`,
+		linkedUser.String(), linkedStaff.String(),
+	); err != nil {
+		t.Fatalf("link staff login: %v", err)
+	}
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM users WHERE id = $1::uuid`, linkedUser.String()); err != nil {
+		t.Fatalf("delete linked user: %v", err)
+	}
+	var remainingUser *uuid.UUID
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT user_id FROM staff WHERE id = $1::uuid`, linkedStaff.String(),
+	).Scan(&remainingUser); err != nil {
+		t.Fatalf("read staff after user delete: %v", err)
+	}
+	if remainingUser != nil {
+		t.Errorf("staff.user_id after user delete = %v, want nil", remainingUser)
+	}
+}
+
+func TestAuditLogConstraints(t *testing.T) {
+	db := testutil.NewPostgres(t)
+	ctx := context.Background()
+	businessID := insertBusiness(t, db.Pool, "audit-shop")
+	userID := insertUser(t, db.Pool, "audit-actor@example.com", "super_admin", "active", nil)
+
+	auditID := uuid.NewString()
+	if _, err := db.Pool.Exec(ctx,
+		`INSERT INTO audit_logs (id, business_id, actor_user_id, action, entity_type, entity_id, metadata, ip)
+		 VALUES ($1::uuid, $2::uuid, $3::uuid, 'business.created', 'business', $2::uuid, '{"owner":"x"}'::jsonb, '127.0.0.1')`,
+		auditID, businessID.String(), userID.String(),
+	); err != nil {
+		t.Fatalf("insert valid audit row: %v", err)
+	}
+
+	for _, statement := range []string{
+		`INSERT INTO audit_logs (id, action, entity_type, metadata) VALUES ($1::uuid, 'x', 'business', '[]'::jsonb)`,
+		`INSERT INTO audit_logs (id, action, entity_type) VALUES ($1::uuid, '', 'business')`,
+		`INSERT INTO audit_logs (id, action, entity_type) VALUES ($1::uuid, 'x', '')`,
+	} {
+		_, err := db.Pool.Exec(ctx, statement, uuid.NewString())
+		requireState(t, err, "23514")
+	}
+
+	if _, err := db.Pool.Exec(ctx, `DELETE FROM businesses WHERE id = $1::uuid`, businessID.String()); err != nil {
+		t.Fatalf("delete audited business: %v", err)
+	}
+	var businessRef, actorRef *uuid.UUID
+	if err := db.Pool.QueryRow(ctx,
+		`SELECT business_id, actor_user_id FROM audit_logs WHERE id = $1::uuid`, auditID,
+	).Scan(&businessRef, &actorRef); err != nil {
+		t.Fatalf("read audit after business delete: %v", err)
+	}
+	if businessRef != nil {
+		t.Errorf("audit.business_id = %v, want nil after business delete", businessRef)
+	}
+	if actorRef == nil {
+		t.Errorf("audit.actor_user_id = nil, want super_admin actor retained")
+	}
+}
+
+func TestBusinessForeignKeysCascade(t *testing.T) {
+	db := testutil.NewPostgres(t)
+	ctx := context.Background()
+	rows, err := db.Pool.Query(ctx, `
+		SELECT rel.relname, c.confdeltype::text
+		FROM pg_constraint c
+		JOIN pg_class rel ON rel.oid = c.conrelid
+		JOIN pg_class ref ON ref.oid = c.confrelid
+		JOIN pg_namespace refns ON refns.oid = ref.relnamespace
+		WHERE c.contype = 'f'
+		  AND ref.relname = 'businesses'
+		  AND refns.nspname = 'public'`)
+	if err != nil {
+		t.Fatalf("query business FKs: %v", err)
+	}
+	defer rows.Close()
+	got := map[string]string{}
+	for rows.Next() {
+		var table, action string
+		if err := rows.Scan(&table, &action); err != nil {
+			t.Fatalf("scan business FK: %v", err)
+		}
+		got[table] = action
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate business FKs: %v", err)
+	}
+	want := map[string]string{
+		"users":      "c",
+		"staff":      "c",
+		"services":   "c",
+		"clients":    "c",
+		"audit_logs": "n",
+	}
+	for table, action := range want {
+		if got[table] != action {
+			t.Errorf("FK %s -> businesses delete action = %q, want %q (all FKs: %v)", table, got[table], action, got)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("business FK count = %d, want %d (got %v); every direct tenant FK must be explicitly classified", len(got), len(want), got)
 	}
 }
 
