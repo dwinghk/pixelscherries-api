@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"bookingsys/internal/config"
+	"bookingsys/internal/modules/admin"
 	"bookingsys/internal/modules/identity"
 	"bookingsys/internal/platform/authn"
 	"bookingsys/internal/platform/clock"
@@ -89,6 +90,9 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		CookieDomain:    cfg.CookieDomain,
 		Logger:          logger,
 	})
+	adminRepository := admin.NewRepository(pool)
+	adminService := admin.NewService(adminRepository)
+	adminHandler := admin.NewHandler(adminService, logger)
 
 	router := chi.NewRouter()
 	router.Use(
@@ -120,6 +124,14 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequireAuth(issuer))
 			r.Get("/me", identityHandler.Me)
+		})
+		r.Route("/admin", func(r chi.Router) {
+			r.Use(middleware.RequireAuth(issuer))
+			r.Use(middleware.RequireRole(authn.RoleSuperAdmin))
+			r.Get("/overview", adminHandler.Overview)
+			r.Get("/businesses", adminHandler.ListBusinesses)
+			r.Get("/businesses/{businessID}", adminHandler.GetBusiness)
+			r.Get("/audit-logs", adminHandler.ListAuditLogs)
 		})
 	})
 	router.NotFound(func(w http.ResponseWriter, r *http.Request) {
