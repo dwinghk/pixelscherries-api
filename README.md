@@ -1,8 +1,8 @@
 # BookingSys Backend
 
-Go backend for the WhatsApp-first booking + CRM SaaS. It owns the API, the Meta WhatsApp Cloud API webhook, the worker/queue and persistence (PostgreSQL, no Redis). The wider design is in the [backend architecture analysis](../docs/design/2026-12-30-backend-architecture-analysis.md); this branch implements **Backend Slice 1 — Foundation + Auth**:
+Go backend for the WhatsApp-first booking + CRM SaaS. It owns the API, the Meta WhatsApp Cloud API webhook, the worker/queue and persistence (PostgreSQL, no Redis). The wider design is in the [backend architecture analysis](../docs/design/2026-12-30-backend-architecture-analysis.md); this branch builds on **Backend Slice 1 — Foundation + Auth** with the **Platform Admin Lifecycle** (company lifecycle APIs and audit):
 
-- modular-monolith layout with `cmd/{api,migrate,seed}`, `internal/platform`, `internal/modules/identity`, `internal/app`, `internal/dbgen` (sqlc), `internal/testutil`
+- modular-monolith layout with `cmd/{api,bootstrap,migrate,seed}`, `internal/platform`, `internal/modules/{identity,admin}`, `internal/app`, `internal/dbgen` (sqlc), `internal/testutil`
 - Postgres baseline migrations (goose) for tenancy, identity, catalog and client tables
 - email/password login with argon2id, HS256 JWT access tokens, rotating refresh-token sessions in Postgres, logout and `GET /me`
 - chi middleware: request id, panic recovery, structured request logging, CORS, unsafe-method origin guard, in-process per-IP login rate limit, `RequireAuth`/`RequireRole`/`RequireTenant`
@@ -53,13 +53,32 @@ Base path `/api/v1`. Requests/responses are JSON with snake_case fields. Success
 
 User object: `id`, `name`, `email`, `role`, `status`, `business_id` (nullable), `business_name` (nullable), `staff_id` (nullable); never `password_hash`.
 
-Error codes: `validation_error` 400, `unauthorized` 401, `invalid_credentials` 401, `invalid_refresh_token` 401, `account_disabled` 403, `forbidden` 403, `not_found` 404, `method_not_allowed` 405, `rate_limited` 429 (+ `Retry-After`), `payload_too_large` 413, `internal_error` 500.
+Error codes: `validation_error` 400, `unauthorized` 401, `invalid_credentials` 401, `invalid_refresh_token` 401, `account_disabled` 403, `business_unavailable` 403, `forbidden` 403, `not_found` 404, `method_not_allowed` 405, `conflict` 409, `rate_limited` 429 (+ `Retry-After`), `payload_too_large` 413, `internal_error` 500.
+
+### Platform admin API
+
+Every route below requires a bearer access token for a user who is currently an active `super_admin` in the database (not just a `super_admin` JWT claim):
+
+| Method + path | Request / behavior |
+|---|---|
+| `GET /api/v1/admin/overview` | counts: active/suspended businesses, clients, staff |
+| `GET /api/v1/admin/businesses` | `q`, `status=active\|suspended`, `page`, `per_page`; search name/slug/phone/WhatsApp/owner |
+| `POST /api/v1/admin/businesses` | create business + first `shop_admin`; required `phone`/`whatsapp` (E.164), `owner_email`, `owner_password` 12–1024 bytes, unique `slug` |
+| `GET /api/v1/admin/businesses/{id}` | profile, primary owner, usage counts |
+| `PATCH /api/v1/admin/businesses/{id}` | change `plan`, `status`, `phone` and/or `whatsapp` |
+| `DELETE /api/v1/admin/businesses/{id}` | body `{"confirm_name":"<exact company name>"}`; permanent tenant delete |
+| `GET /api/v1/admin/audit-logs` | actor/action/business/date filters, pagination |
+
+Business contacts are stored in `businesses.phone_e164` and `businesses.whatsapp_e164`; E.164 is enforced by both the API and DB CHECKs. `plan` is a lowercase metadata identifier, not an entitlement system. Suspending or deleting a business blocks its non-super-admin users from login/refresh/`/me`; suspension revokes their sessions in the same transaction.
+
+Deletion is a hard delete in one transaction: company, users/sessions, staff, services, clients, staff_services and staff_working_hours are removed by cascading FKs. Audit rows are retained (`audit_logs.business_id` becomes NULL). Every business action snapshots the company name and slug into its metadata, so retained rows stay readable after deletion. The schema test requires every future direct tenant FK to `businesses` to be `ON DELETE CASCADE` except audit logs, so later WhatsApp/booking history tables must participate in the same delete.
 
 Auth mechanics:
 
 - Password hashes are argon2id PHC strings (`m=65536,t=3,p=2`, 16-byte salt, 32-byte key). Unknown emails are verified against a dummy hash of the same cost.
 - Access token: HS256 JWT, issuer `bookingsys-api`, 15m default TTL, claims `sub`, `role`, `business_id`, `jti`, `iat`, `exp`. Send it as `Authorization: Bearer …`.
 - Refresh token: 32 random bytes, only its SHA-256 hash is stored in `user_sessions`; 30-day default TTL. It is returned only in the cookie `refresh_token` (`Path=/api/v1/auth`, `HttpOnly`, `SameSite=Lax`, `Secure` from config, MaxAge = refresh TTL). Every refresh rotates it; the old token is rejected. Logout revokes the presented session.
+- Business availability: login, refresh and `/me` reject users of a suspended/soft-deleted business. Login returns `403 business_unavailable`; refresh revokes the session and returns the generic 401; `/me` returns 401. Super admins (no business) are unaffected.
 - Logout is only reported as successful after revocation succeeds. If `user_sessions` revocation fails, the API returns `500 internal_error` and does not clear the refresh cookie; the SPA keeps the session and can retry. Clearing the cookie without revoking would leave a copied token usable while the UI claimed the user had signed out.
 - CSRF/origin protection: unsafe methods (`POST`, `PUT`, `PATCH`, `DELETE`) are rejected with `403 forbidden` when a browser `Origin` is present and not exactly in `CORS_ALLOWED_ORIGINS`, or when `Sec-Fetch-Site: cross-site` is present without an allowed Origin. Requests without either browser header (for example curl or server-to-server) are allowed. The `SameSite=Lax` refresh cookie remains an independent layer. Keep the frontend and API on the same site so credentialed refresh requests send the cookie.
 - Auth JSON responses, including logout's `204`, send `Cache-Control: no-store`.
@@ -121,6 +140,7 @@ Production notes:
 - Use Dokploy's **internal** Postgres URL, not `localhost`. The database name is whatever you created in Postgres (for example `pixelscherries`); the app does not depend on a particular name.
 - Do **not** set `TEST_DATABASE_URL` or `POSTGRES_PORT` in production; they are only for local tests/Compose.
 - `APP_ENV=production` requires `COOKIE_SECURE=true` and an HTTPS domain; the app refuses to start otherwise. `CORS_ALLOWED_ORIGINS` must be the exact deployed frontend origin(s), comma-separated, without a trailing slash. Leave `COOKIE_DOMAIN` empty unless you deliberately need a shared parent-domain cookie.
+- The API binary embeds the IANA timezone database (`time/tzdata`), so company timezone validation (for example `Asia/Hong_Kong`) works in minimal containers without a system tzdata package.
 - `JWT_SIGNING_KEY` must be at least 32 bytes and stable; rotate it by redeploying (all existing tokens become invalid).
 - The entrypoint runs `migrate up` on every container start; migrations are idempotent. If the API container restarts, it will not lose data.
 - **First super admin:** when no `super_admin` exists and `BOOTSTRAP_ADMIN_EMAIL` + `BOOTSTRAP_ADMIN_PASSWORD` are set, the entrypoint runs `/app/bootstrap` once. Re-running is a no-op and never rewrites the password. After the first successful deploy, remove `BOOTSTRAP_ADMIN_PASSWORD` (and optionally the other `BOOTSTRAP_ADMIN_*` variables) from Dokploy and redeploy. You can also run `/app/bootstrap` manually from the Dokploy terminal with those variables set; the password must be 12–1024 bytes. The development seed (`cmd/seed`, password `password`) is not included in the image and refuses non-development environments.
@@ -153,14 +173,14 @@ Environment variables only; `internal/config` validates and fails fast (aggregat
 
 ## Database and migrations
 
-- Migrations live in `migrations/` (goose SQL, `00001_extensions.sql`, `00002_foundation.sql`) and are embedded by `migrations/embed.go`; `make migrate` applies them (idempotent).
-- Slice 1 tables: `businesses`, `users`, `user_sessions`, `staff`, `services`, `clients`, `staff_services`, `staff_working_hours`. Constraints include case-insensitive unique emails (`citext`), the super-admin⇔business-id CHECK, composite tenant FKs, partial unique active client phone and a GIN index on client tags.
-- sqlc config is `db/sqlc.yaml`; queries in `db/queries/identity.sql`; generated code is committed under `internal/dbgen` and must never be hand-edited. Regenerate with `make sqlc` (pinned `sqlc/sqlc:1.29.0` Docker image).
+- Migrations live in `migrations/` (`00001_extensions.sql`, `00002_foundation.sql`, `00003_audit_logs.sql`, `00004_business_lifecycle.sql`) and are embedded by `migrations/embed.go`; `make migrate` applies them (idempotent). The API image applies pending migrations on startup.
+- Baseline tables: `businesses`, `users`, `user_sessions`, `staff`, `services`, `clients`, `staff_services`, `staff_working_hours`. Migration 3 adds `audit_logs`; migration 4 adds E.164 business contacts and changes tenant FKs to cascade. Constraints include case-insensitive unique emails (`citext`), the super-admin⇔business-id CHECK, composite tenant FKs, partial unique active client phone and a GIN index on client tags.
+- sqlc config is `db/sqlc.yaml`; queries live in `db/queries/{identity,admin}.sql`; generated code is committed under `internal/dbgen` and must never be hand-edited. Regenerate with `make sqlc` (pinned `sqlc/sqlc:1.29.0` Docker image).
 - No `updated_at` triggers; writes set them explicitly. Later slices add the remaining tables from the architecture doc.
 
 ### Manual baseline recovery (empty database only)
 
-The normal and preferred path is `make migrate` locally, or the API image's `/app/migrate up` on startup. If the API image cannot run migrations and the target database is completely empty, [scripts/create_tables.sql](scripts/create_tables.sql) creates the same baseline as migrations 1 and 2 and records goose versions 0, 1 and 2, so a later `migrate up` is a no-op.
+The normal and preferred path is `make migrate` locally, or the API image's `/app/migrate up` on startup. If the API image cannot run migrations and the target database is completely empty, [scripts/create_tables.sql](scripts/create_tables.sql) creates the template baseline as migrations 1 and 2 and records goose versions 0, 1 and 2, so a later `migrate up` is a no-op. This manual baseline intentionally does **not** include migrations 3 and 4; the next API deploy applies them.
 
 ```bash
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f scripts/create_tables.sql
@@ -200,6 +220,7 @@ cmd/seed         # development-only, idempotent seed
 internal/app     # composition root (pool, authn, identity, router)
 internal/config  # env loading + validation
 internal/modules/identity  # handler → service → repository (login/refresh/logout/me)
+internal/modules/admin     # platform overview, company lifecycle, audit log
 internal/platform/authn    # argon2id, JWT, refresh tokens, principal context
 internal/platform/clock    # Clock interface + real/fake
 internal/platform/httpserver # JSON envelopes, middleware, CORS, rate limiter
@@ -213,4 +234,4 @@ compose.yaml     # local Postgres 17 only
 
 ## Not in this slice / next steps
 
-No product CRUD endpoints (businesses, staff, services, clients), scheduling/availability, booking links/confirm page, conversations/inbox, WhatsApp Cloud API/webhook, templates, media, notifications, admin dashboard, audit logs, OpenAPI file, River queue/`cmd/worker`, or production Caddy/backup automation yet. Docker deployment and the first-super-admin bootstrap are covered by the `Dockerfile` and `cmd/bootstrap`. Auth hardening still to come: DB-backed per-account lockout, refresh-token family reuse revocation, expired-session cleanup, and distributed rate limiting. See §10 of the architecture doc for the build order.
+Platform-admin company lifecycle and audit APIs are implemented. Still not in this slice: shop product CRUD (staff, services, clients, scheduling), booking links/confirm page, conversations/inbox persistence, WhatsApp Cloud API/webhook, templates, media, notifications, WhatsApp/booking history backends, OpenAPI file, River queue/`cmd/worker`, and production backup automation. Docker deployment and the first-super-admin bootstrap are covered by the `Dockerfile` and `cmd/bootstrap`. See §10 of the architecture doc for the build order.
