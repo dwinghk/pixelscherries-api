@@ -10,6 +10,9 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	// Embed the IANA database so company timezone validation also works in
+	// minimal container images without system tzdata.
+	_ "time/tzdata"
 
 	"bookingsys/internal/app"
 	"bookingsys/internal/config"
