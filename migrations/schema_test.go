@@ -315,7 +315,7 @@ func TestBusinessForeignKeysCascade(t *testing.T) {
 	db := testutil.NewPostgres(t)
 	ctx := context.Background()
 	rows, err := db.Pool.Query(ctx, `
-		SELECT rel.relname, c.confdeltype::text
+		SELECT rel.relname, c.conname, c.confdeltype::text
 		FROM pg_constraint c
 		JOIN pg_class rel ON rel.oid = c.conrelid
 		JOIN pg_class ref ON ref.oid = c.confrelid
@@ -327,13 +327,17 @@ func TestBusinessForeignKeysCascade(t *testing.T) {
 		t.Fatalf("query business FKs: %v", err)
 	}
 	defer rows.Close()
-	got := map[string]string{}
+	type businessFK struct {
+		name   string
+		action string
+	}
+	got := map[string][]businessFK{}
 	for rows.Next() {
-		var table, action string
-		if err := rows.Scan(&table, &action); err != nil {
+		var table, name, action string
+		if err := rows.Scan(&table, &name, &action); err != nil {
 			t.Fatalf("scan business FK: %v", err)
 		}
-		got[table] = action
+		got[table] = append(got[table], businessFK{name: name, action: action})
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate business FKs: %v", err)
@@ -346,12 +350,18 @@ func TestBusinessForeignKeysCascade(t *testing.T) {
 		"audit_logs": "n",
 	}
 	for table, action := range want {
-		if got[table] != action {
-			t.Errorf("FK %s -> businesses delete action = %q, want %q (all FKs: %v)", table, got[table], action, got)
+		if len(got[table]) == 0 {
+			t.Errorf("no FK from %s to businesses (all FKs: %v)", table, got)
+			continue
+		}
+		for _, fk := range got[table] {
+			if fk.action != action {
+				t.Errorf("FK %s -> businesses delete action = %q, want %q (all FKs: %v)", fk.name, fk.action, action, got)
+			}
 		}
 	}
 	if len(got) != len(want) {
-		t.Errorf("business FK count = %d, want %d (got %v); every direct tenant FK must be explicitly classified", len(got), len(want), got)
+		t.Errorf("business FK table count = %d, want %d (got %v); every direct tenant FK must be explicitly classified", len(got), len(want), got)
 	}
 }
 
